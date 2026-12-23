@@ -859,3 +859,43 @@ def test_a_failing_panel_refresh_does_not_stop_the_load(panel, monkeypatch):
     monkeypatch.setattr(dlg, "_refresh_widgets", lambda: 1 / 0)
     ctx.load(_project_b())
     assert plugin.get_style().material_preset == "gold"
+
+
+def test_text_read_by_a_button_first_is_still_a_change(panel, monkeypatch):
+    """On macOS a click on a button leaves the focus in the text field, so
+    the export reads the new text before the field reports "finished"."""
+    from blender_export_pro import dialog
+
+    _plugin, ctx, dlg = panel
+    monkeypatch.setattr(dialog.QMessageBox, "warning", lambda *a: None)
+    dlg._export_script()
+    assert ctx.save() is None                 # exporting alone is no change
+    dlg.collection_name.setText("Typed")
+    dlg._export_script()
+    dlg.collection_name.editingFinished.emit()
+    assert ctx.save()["collection_name"] == "Typed"
+
+
+@pytest.mark.parametrize("edited", [True, False])
+def test_plugin_reload_replaces_the_panel_and_keeps_the_style(panel, edited):
+    """The host keeps plugin windows, but the old panel's style is dead."""
+    plugin, ctx, old = panel
+    old.hide = old.deleteLater = lambda: None
+    if edited:
+        old.material_preset.setCurrentText("glass")
+    before = plugin.get_style().to_dict()
+    plugin.initialize(ctx)
+    assert (ctx.save() == before) if edited else (ctx.save() is None)
+    assert plugin.get_style().to_dict() == before
+
+    plugin.open_panel(ctx)
+    new = ctx.get_window("panel")
+    assert new is not old
+    assert new._cfg is plugin.get_style()
+
+
+def test_a_broken_old_panel_does_not_stop_the_plugin(panel, monkeypatch):
+    plugin, ctx, old = panel
+    monkeypatch.setattr(old, "_cfg", None)
+    plugin.initialize(ctx)
+    assert plugin.get_style() is not None

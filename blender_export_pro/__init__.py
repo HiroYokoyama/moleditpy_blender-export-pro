@@ -35,6 +35,7 @@ def initialize(context) -> None:
     global _context, _style
     _context = context
     _style = load_config()
+    _take_over_old_panel(context)
 
     context.add_menu_action(
         "Extensions/Blender Export Pro…", lambda: open_panel(context))
@@ -47,6 +48,30 @@ def initialize(context) -> None:
     context.register_save_handler(_save_style)
     context.register_load_handler(_load_style)
     context.register_document_reset_handler(_reset_style)
+
+
+def _take_over_old_panel(context) -> None:
+    """After a plugin reload: keep the style, drop the panel made before it.
+
+    The host keeps plugin windows across a reload. The old panel edits and
+    exports a StyleConfig that nothing else uses any more, so it would ignore
+    every project opened from now on.
+    """
+    old = context.get_window("panel")
+    if old is None:
+        return
+    try:
+        data = old._cfg.to_dict()
+        if not isinstance(data, dict):
+            return
+        _style.update_from_dict(data)
+        if old._cfg.is_touched():
+            _style.mark_touched()
+        context.register_window("panel", None)
+        old.hide()
+        old.deleteLater()
+    except Exception:
+        logging.exception("BlenderExportPro: could not replace the old panel")
 
 
 def _save_style():

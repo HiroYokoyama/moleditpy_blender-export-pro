@@ -74,8 +74,9 @@ def _run_script(monkeypatch, script):
     return namespace
 
 
-def _script_cylinders(monkeypatch, mol, cfg):
-    ns = _run_script(monkeypatch, bc.generate_script_from_mol(mol, cfg))
+def _script_cylinders(monkeypatch, mol, cfg, selected=None):
+    ns = _run_script(
+        monkeypatch, bc.generate_script_from_mol(mol, cfg, selected))
     drawn = []
     ns["create_bond_segment"] = (
         lambda coll, name, start, end, radius, color, gradient_to=None:
@@ -112,7 +113,7 @@ def _preview_cylinders(monkeypatch, mol, cfg):
     return drawn
 
 
-def _mesh_cylinders(monkeypatch, tmp_path, name, mol, cfg):
+def _mesh_cylinders(monkeypatch, tmp_path, name, mol, cfg, selected=None):
     """Every bond cylinder that a real export call writes to a file."""
     drawn = []
     real = me.bond_cylinders
@@ -123,7 +124,7 @@ def _mesh_cylinders(monkeypatch, tmp_path, name, mol, cfg):
         return cylinders
 
     monkeypatch.setattr(me, "bond_cylinders", recording)
-    me.export_mesh_file(mol, cfg, str(tmp_path / name))
+    me.export_mesh_file(mol, cfg, str(tmp_path / name), selected)
     monkeypatch.setattr(me, "bond_cylinders", real)
     return drawn
 
@@ -180,6 +181,27 @@ def test_bonds_are_the_same_in_every_renderer(monkeypatch, tmp_path,
     for name in ("mol.glb", "mol.usda"):
         _assert_same(
             _mesh_cylinders(monkeypatch, tmp_path, name, mol, cfg), script)
+
+
+@pytest.mark.parametrize("options, lines", [
+    # half of the ring (its dashes have no ring to point into), C=O, C-N
+    ({"aromatic_bond_style": "dashed"}, 2 * (1 + bc.DASH_COUNT) + 2 + 1),
+    # hidden bonds are named by the atom numbers of the whole molecule
+    ({"bond_hidden": {"7-8": True, "1-2": True}}, 2 + 1),
+    ({"atom_hidden": {"8": True}}, 2 * 2 + 1),
+    ({"hide_all_bonds": True}, 0),
+    ({"bond_style": "curve"}, 2 * 2 + 2 + 1),
+])
+def test_selected_atoms_give_the_same_bonds_in_models_and_script(
+        monkeypatch, tmp_path, options, lines):
+    cfg = StyleConfig(**options)
+    mol = _mixed_mol()
+    selected = [1, 2, 3, 7, 8, 9]
+    script = _script_cylinders(monkeypatch, mol, cfg, selected)
+    assert len(script) == lines
+    for name in ("mol.glb", "mol.usda"):
+        _assert_same(_mesh_cylinders(
+            monkeypatch, tmp_path, name, mol, cfg, selected), script)
 
 
 @pytest.mark.parametrize("mode", ["split", "gradient", "single"])

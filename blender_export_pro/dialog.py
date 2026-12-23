@@ -1183,7 +1183,13 @@ class BlenderExportDialog(QDialog):
         self._update_bond_hidden_label()
 
     def _pull_config(self):
-        """Read all widgets back into StyleConfig."""
+        """Read all widgets back into StyleConfig.
+
+        A real difference counts as a change of the style, whoever asks: a
+        button can get here before the text field being edited reports
+        "finished" (on macOS a click on a button leaves the focus there).
+        """
+        before = self._cfg.to_dict()
         for name, kind in self._WIDGET_FIELDS:
             widget = getattr(self, name)
             if kind == "combo":
@@ -1196,6 +1202,8 @@ class BlenderExportDialog(QDialog):
                 setattr(self._cfg, name, widget.value())
             else:
                 setattr(self._cfg, name, float(widget.value()))
+        if self._cfg.to_dict() != before:
+            self._refresh_preview_if_active()
 
     def _connect_live_updates(self):
         """While the preview style is active, changes redraw the 3D view."""
@@ -1213,12 +1221,10 @@ class BlenderExportDialog(QDialog):
     def _on_setting_changed(self, *_args):
         if self._loading:
             return
-        before = self._cfg.to_dict()
-        self._pull_config()
         # A text field also reports "finished" when it only lost the focus.
-        # That is no change: the style must not get saved into the project.
-        if self._cfg.to_dict() != before:
-            self._refresh_preview_if_active()
+        # _pull_config() finds no difference then, so the style does not get
+        # saved into the project.
+        self._pull_config()
 
     def _refresh_preview_if_active(self, mark: bool = True):
         # Every genuine config mutation funnels through here as its final
