@@ -188,3 +188,22 @@ def test_quick_export_mesh_failure_shows_critical(qt_stubs, monkeypatch, tmp_pat
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
     plugin.quick_export_mesh(ctx)
     assert qt_stubs.QMessageBox.calls[-1][0] == "critical"
+
+
+def test_quick_export_mesh_asks_before_replacing_a_renamed_file(
+        qt_stubs, tmp_path):
+    ctx = make_context()
+    ctx.current_molecule = make_ethanol_like()
+    existing = tmp_path / "mol.usda"
+    existing.write_text("old", encoding="utf-8")
+    qt_stubs.QFileDialog.save_return = (
+        str(tmp_path / "mol"), "USD ASCII (*.usda)")
+
+    qt_stubs.QMessageBox.answer = qt_stubs.QMessageBox.StandardButton.No
+    plugin.quick_export_mesh(ctx)
+    assert existing.read_text(encoding="utf-8") == "old"
+
+    qt_stubs.QMessageBox.answer = qt_stubs.QMessageBox.StandardButton.Yes
+    plugin.quick_export_mesh(ctx)
+    assert existing.read_text(encoding="utf-8").startswith("#usda 1.0")
+    assert [c[0] for c in qt_stubs.QMessageBox.calls] == ["question"] * 2

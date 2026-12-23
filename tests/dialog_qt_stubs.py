@@ -458,7 +458,17 @@ class QAbstractItemView:
 
 
 class QMessageBox:
+    class StandardButton:
+        Yes = 1
+        No = 2
+
     calls: list = []
+    answer = StandardButton.Yes
+
+    @classmethod
+    def question(cls, *a, **k):
+        cls.calls.append(("question", a, k))
+        return cls.answer
 
     @classmethod
     def information(cls, *a, **k):
@@ -475,6 +485,7 @@ class QMessageBox:
     @classmethod
     def reset(cls):
         cls.calls = []
+        cls.answer = cls.StandardButton.Yes
 
 
 class QFileDialog:

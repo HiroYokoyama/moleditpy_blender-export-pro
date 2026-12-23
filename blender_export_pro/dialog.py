@@ -1863,13 +1863,12 @@ class BlenderExportDialog(QDialog):
                                     "Selection-only export: no atoms selected.")
                 return
 
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Save 3D Model", "molecule.glb",
-            "glTF binary (*.glb);;USD ASCII (*.usda)")
+        from . import ask_mesh_path
+        path = ask_mesh_path(self)
         if not path:
             return
         try:
-            from .mesh_export import export_mesh_file
+            from .mesh_export import export_mesh_file, export_message
             export_mesh_file(mol, self._cfg, path, selected)
         except Exception as exc:
             logging.exception("BlenderExportPro: mesh export failed")
@@ -1877,7 +1876,7 @@ class BlenderExportDialog(QDialog):
                                  f"3D model export failed:\n{exc}")
             return
         self._context.show_status_message(
-            f"3D model exported: {os.path.basename(path)}", 4000)
+            export_message(self._cfg, path), 8000)
 
     # ------------------------------------------------------------ lifecycle
 

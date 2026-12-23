@@ -234,17 +234,21 @@ class StyleConfig:
 
 def molecule_signature(mol) -> str:
     """Atom count and a hash of the elements in atom order."""
-    symbols = [str(mol.GetAtomWithIdx(i).GetSymbol())
-               for i in range(mol.GetNumAtoms())]
+    try:
+        symbols = [str(mol.GetAtomWithIdx(i).GetSymbol())
+                   for i in range(mol.GetNumAtoms())]
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return ""  # unreadable: taken to fit
     digest = hashlib.sha256(" ".join(symbols).encode("utf-8")).hexdigest()
     return "%d:%s" % (len(symbols), digest[:16])
 
 
 def index_styles_stale(cfg: StyleConfig, mol) -> bool:
     """True when the per-atom, -bond and -ring settings are for other atoms."""
-    return (mol is not None and bool(cfg.styled_molecule)
-            and any(getattr(cfg, name) for name in INDEX_FIELDS)
-            and cfg.styled_molecule != molecule_signature(mol))
+    if mol is None or not cfg.styled_molecule or not any(
+            getattr(cfg, name) for name in INDEX_FIELDS):
+        return False
+    return molecule_signature(mol) not in ("", cfg.styled_molecule)
 
 
 def style_for_molecule(cfg: StyleConfig, mol) -> StyleConfig:

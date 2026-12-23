@@ -3,6 +3,8 @@
 import json
 import struct
 
+import pytest
+
 from conftest import make_benzene_like, make_ethanol_like
 
 from blender_export_pro import mesh_export as me
@@ -363,3 +365,131 @@ def test_euler_identity_and_90deg():
     assert me._axis_angle_to_euler_xyz((1, 0, 0), 0) == (0, 0, 0)
     rx, ry, rz = me._axis_angle_to_euler_xyz((1, 0, 0), 90)
     assert abs(rx - 90) < 1e-6 and abs(ry) < 1e-6 and abs(rz) < 1e-6
+
+
+# ----------------------------------------------- colors and material presets
+
+
+def _carbon_material(**options):
+    cfg = StyleConfig(color_mode="single", single_color="#808080", **options)
+    gltf = _parse_glb(me.build_glb([("C", (0.0, 0.0, 0.0))], [], cfg))
+    return gltf["materials"][0], gltf
+
+
+def test_glb_colors_are_linear():
+    material, _gltf = _carbon_material()
+    color = material["pbrMetallicRoughness"]["baseColorFactor"]
+    assert color == pytest.approx([0.21586, 0.21586, 0.21586, 1.0], abs=1e-4)
+
+
+def test_usda_colors_are_linear():
+    cfg = StyleConfig(color_mode="single", single_color="#808080")
+    usda = me.build_usda([("C", (0.0, 0.0, 0.0))], [], cfg)
+    assert "displayColor = [(0.215861, 0.215861, 0.215861)]" in usda
+
+
+def test_glb_metal_has_metallic_roughness_and_tint():
+    material, gltf = _carbon_material(material_preset="gold")
+    pbr = material["pbrMetallicRoughness"]
+    assert pbr["metallicFactor"] == 1.0
+    assert pbr["roughnessFactor"] == pytest.approx(
+        me.material_params(StyleConfig(material_preset="gold"))["roughness"])
+    red, _green, blue, _alpha = pbr["baseColorFactor"]
+    assert blue == pytest.approx(red * 0.34)
+    assert "extensionsUsed" not in gltf
+
+
+def test_glb_roughness_override():
+    material, _gltf = _carbon_material(roughness_override=0.9)
+    assert material["pbrMetallicRoughness"]["roughnessFactor"] == 0.9
+
+
+def test_glass_is_see_through_in_glb_and_usda():
+    material, _gltf = _carbon_material(material_preset="glass")
+    assert material["alphaMode"] == "BLEND"
+    assert material["pbrMetallicRoughness"]["baseColorFactor"][3] == 0.35
+    usda = me.build_usda([("C", (0.0, 0.0, 0.0))], [],
+                         StyleConfig(material_preset="glass"))
+    assert "displayOpacity = [0.35]" in usda
+
+
+def test_glb_neon_glows():
+    material, gltf = _carbon_material(material_preset="neon")
+    assert material["emissiveFactor"] == pytest.approx([0.21586] * 3, abs=1e-4)
+    strength = material["extensions"]["KHR_materials_emissive_strength"]
+    assert strength["emissiveStrength"] > 1.0
+    assert gltf["extensionsUsed"] == ["KHR_materials_emissive_strength"]
+
+
+def test_ring_plate_keeps_its_plain_material():
+    cfg = StyleConfig(ring_style="panel", ring_opacity=1.0,
+                      material_preset="gold", color_mode="single",
+                      single_color="#FF0000", ring_color="#FF0000",
+                      bond_color_mode="split")
+    atoms, bonds, rings, ring_keys = _benzene_with_rings(cfg)
+    gltf = _parse_glb(me.build_glb(atoms, bonds, cfg, rings=rings,
+                                   ring_keys=ring_keys))
+    metallic = sorted(m["pbrMetallicRoughness"]["metallicFactor"]
+                      for m in gltf["materials"])
+    assert metallic == [0.0, 1.0]
+
+
+@pytest.mark.parametrize("pts", [
+    [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)],
+    [(0, 1, 0), (1, 1, 0), (1, 0, 0), (0, 0, 0)],
+])
+def test_ring_plate_triangles_face_the_way_of_their_normals(pts):
+    verts, normals, faces = me._ring_plate_mesh(pts, 0.2)
+    for t in range(0, len(faces), 3):
+        a, b, c = (verts[i] for i in faces[t:t + 3])
+        facet = me._cross([b[k] - a[k] for k in range(3)],
+                          [c[k] - a[k] for k in range(3)])
+        assert sum(facet[k] * normals[faces[t]][k] for k in range(3)) > 0.0
+
+
+def test_usda_ring_plate_is_not_subdivided():
+    cfg = StyleConfig(ring_style="panel")
+    atoms, bonds, rings, ring_keys = _benzene_with_rings(cfg)
+    usda = me.build_usda(atoms, bonds, cfg, rings=rings, ring_keys=ring_keys)
+    assert 'uniform token subdivisionScheme = "none"' in usda
+
+
+# -------------------------------------------------------- the file it writes
+
+
+@pytest.mark.parametrize("name", ["mol.glb", "mol.usda"])
+def test_failed_export_keeps_the_old_file(tmp_path, monkeypatch, name):
+    path = tmp_path / name
+    path.write_text("old", encoding="utf-8")
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(me, "build_glb", fail)
+    monkeypatch.setattr(me, "build_usda", fail)
+    with pytest.raises(RuntimeError):
+        me.export_mesh_file(make_benzene_like(), StyleConfig(), str(path))
+    assert path.read_text(encoding="utf-8") == "old"
+
+
+@pytest.mark.parametrize("chosen, selected_filter, path", [
+    ("d/molecule.glb", "USD ASCII (*.usda)", "d/molecule.usda"),
+    ("d/molecule.glb", "glTF binary (*.glb)", "d/molecule.glb"),
+    ("d/mol", "USD ASCII (*.usda)", "d/mol.usda"),
+    ("d/mol", "", "d/mol.glb"),
+    ("d/mol.usda", "glTF binary (*.glb)", "d/mol.usda"),
+    ("d/mol.USD", "glTF binary (*.glb)", "d/mol.USD"),
+])
+def test_mesh_output_path(chosen, selected_filter, path):
+    assert me.mesh_output_path(chosen, selected_filter) == path
+
+
+def test_export_message_names_what_is_missing():
+    assert me.export_message(StyleConfig(), "d/m.glb") == \
+        "3D model exported: m.glb"
+    cfg = StyleConfig(label_mode="index", deformation_twist=10.0,
+                      material_preset="gold", deformation_noise=0.1,
+                      shade_smooth=False)
+    assert me.parts_left_out(cfg, "m.glb") == ["labels", "bend/twist", "facets"]
+    assert me.parts_left_out(cfg, "m.usda") == [
+        "labels", "bend/twist", "noise", "facets", "metal/roughness"]
