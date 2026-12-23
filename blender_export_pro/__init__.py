@@ -12,7 +12,7 @@ from .style_config import STYLE_NAME, StyleConfig, load_config
 PLUGIN_NAME = "Blender Export Pro"
 # Must stay a literal string: the host's Plugin Manager AST-parses this file
 # and only picks up constant assignments (Name references read as "Unknown").
-PLUGIN_VERSION = "2.0.2"
+PLUGIN_VERSION = "2.0.3"
 __version__ = PLUGIN_VERSION
 PLUGIN_AUTHOR = "HiroYokoyama"
 PLUGIN_DESCRIPTION = (
@@ -239,11 +239,35 @@ def quick_export(context) -> None:
     context.show_status_message("Blender script exported.", 4000)
 
 
-def quick_export_mesh(context) -> None:
-    """Export menu action: write a Blender-free .glb / .usda 3D model."""
+def ask_mesh_path(parent) -> str:
+    """Save dialog for a 3D model; '' when cancelled."""
+    import os
+
     from PySide6.QtWidgets import QFileDialog, QMessageBox
 
-    from .mesh_export import export_mesh_file
+    from .mesh_export import FILE_FILTER, SUGGESTED_NAME, mesh_output_path
+
+    chosen, selected_filter = QFileDialog.getSaveFileName(
+        parent, "Save 3D Model", SUGGESTED_NAME, FILE_FILTER)
+    if not chosen:
+        return ""
+    path = mesh_output_path(chosen, selected_filter)
+    # The save dialog asked only about the name as it was typed.
+    if path != chosen and os.path.exists(path):
+        answer = QMessageBox.question(
+            parent, PLUGIN_NAME,
+            f"{os.path.basename(path)} already exists.\n"
+            "Do you want to replace it?")
+        if answer != QMessageBox.StandardButton.Yes:
+            return ""
+    return path
+
+
+def quick_export_mesh(context) -> None:
+    """Export menu action: write a Blender-free .glb / .usda 3D model."""
+    from PySide6.QtWidgets import QMessageBox
+
+    from .mesh_export import export_mesh_file, export_message
 
     mw = context.get_main_window()
     mol = context.current_molecule
@@ -252,9 +276,7 @@ def quick_export_mesh(context) -> None:
             "Blender Export Pro: no molecule with 3D coordinates.", 4000)
         return
 
-    path, _ = QFileDialog.getSaveFileName(
-        mw, "Save 3D Model", "molecule.glb",
-        "glTF binary (*.glb);;USD ASCII (*.usda)")
+    path = ask_mesh_path(mw)
     if not path:
         return
     try:
@@ -265,6 +287,4 @@ def quick_export_mesh(context) -> None:
                              f"3D model export failed:\n{exc}")
         return
 
-    import os
-    context.show_status_message(
-        f"3D model exported: {os.path.basename(path)}", 4000)
+    context.show_status_message(export_message(_style, path), 8000)

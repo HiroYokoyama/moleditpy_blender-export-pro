@@ -4,7 +4,8 @@ Pure Python (stdlib only) so it can be unit-tested headlessly and serialized
 into project files / companion settings.json without side effects.
 """
 
-from dataclasses import dataclass, asdict, field, fields
+from dataclasses import dataclass, asdict, field, fields, replace
+import hashlib
 import json
 import logging
 import os
@@ -42,7 +43,13 @@ IMAGE_FORMATS = ("PNG", "JPEG", "TIFF", "OPEN_EXR", "WEBP")
 LABEL_MODES = ("none", "symbol", "symbol_index", "index")
 RING_STYLES = ("none", "panel", "outline", "panel+outline")
 RING_COLOR_MODES = ("custom", "match_atoms")
-BLENDER_TARGETS = ("4.x", "3.x", "2.8x")
+BLENDER_TARGETS = ("5.x", "4.x", "3.x", "2.8x")
+
+# Settings that belong to numbered atoms, bonds and rings of one molecule.
+INDEX_FIELDS = ("atom_overrides", "atom_color_overrides", "atom_hidden",
+                "bond_hidden", "ring_overrides")
+# Never part of a preset file: they mean one molecule or one computer.
+NOT_IN_PRESETS = INDEX_FIELDS + ("styled_molecule", "render_output_path")
 
 
 @dataclass
@@ -171,6 +178,9 @@ class StyleConfig:
     clear_scene: bool = True
     collection_name: str = "Molecule"
 
+    # molecule_signature() of the molecule that INDEX_FIELDS were made for.
+    styled_molecule: str = ""
+
     def __post_init__(self) -> None:
         # NOT a dataclass field: never serialized (asdict ignores it) and never
         # compared. Tracks whether the user has actually changed the style this
@@ -220,6 +230,41 @@ class StyleConfig:
             setattr(self, f.name, getattr(defaults, f.name))
         # Back to a pristine style (e.g. File > New) — nothing worth saving.
         self._touched = False
+
+
+def molecule_signature(mol) -> str:
+    """Atom count and a hash of the elements in atom order."""
+    try:
+        symbols = [str(mol.GetAtomWithIdx(i).GetSymbol())
+                   for i in range(mol.GetNumAtoms())]
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return ""  # unreadable: taken to fit
+    digest = hashlib.sha256(" ".join(symbols).encode("utf-8")).hexdigest()
+    return "%d:%s" % (len(symbols), digest[:16])
+
+
+def index_styles_stale(cfg: StyleConfig, mol) -> bool:
+    """True when the per-atom, -bond and -ring settings are for other atoms."""
+    if mol is None or not cfg.styled_molecule or not any(
+            getattr(cfg, name) for name in INDEX_FIELDS):
+        return False
+    return molecule_signature(mol) not in ("", cfg.styled_molecule)
+
+
+def style_for_molecule(cfg: StyleConfig, mol, claim: bool = True) -> StyleConfig:
+    """*cfg*, without settings whose atom numbers mean other atoms in *mol*.
+
+    *cfg* keeps them, so they come back when an edit is undone. Settings of a
+    project saved before the signature existed are taken to fit *mol*, and
+    with *claim* belong to it from then on.
+    """
+    if not any(getattr(cfg, name) for name in INDEX_FIELDS):
+        return cfg
+    if claim and not cfg.styled_molecule:
+        cfg.styled_molecule = molecule_signature(mol)
+    if not index_styles_stale(cfg, mol):
+        return cfg
+    return replace(cfg, **{name: {} for name in INDEX_FIELDS})
 
 
 def settings_path() -> str:
@@ -288,7 +333,10 @@ def load_preset(cfg: StyleConfig, path: str) -> bool:
     """Apply a preset JSON file onto *cfg*. Returns True on success."""
     try:
         with open(path, "r", encoding="utf-8") as f:
-            cfg.update_from_dict(json.load(f))
+            data = json.load(f)
+        if isinstance(data, dict):
+            data = {k: v for k, v in data.items() if k not in NOT_IN_PRESETS}
+        cfg.update_from_dict(data)
         return True
     except (OSError, json.JSONDecodeError):
         logging.exception("BlenderExportPro: failed to load preset %s", path)
@@ -297,9 +345,10 @@ def load_preset(cfg: StyleConfig, path: str) -> bool:
 
 def save_preset(cfg: StyleConfig, path: str) -> bool:
     """Write *cfg* to a preset JSON file. Returns True on success."""
+    data = {k: v for k, v in cfg.to_dict().items() if k not in NOT_IN_PRESETS}
     try:
         with open(path, "w", encoding="utf-8") as f:
-            json.dump(cfg.to_dict(), f, indent=4)
+            json.dump(data, f, indent=4)
         return True
     except OSError:
         logging.exception("BlenderExportPro: failed to save preset %s", path)

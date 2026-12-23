@@ -2,6 +2,8 @@
 
 import json
 
+from conftest import FakeMol, make_benzene_like, make_ethanol_like
+
 from blender_export_pro import style_config as sc
 from blender_export_pro.style_config import StyleConfig
 
@@ -308,3 +310,57 @@ def test_load_config_resets_to_defaults(tmp_path, monkeypatch):
 def test_load_config_missing_file(tmp_path, monkeypatch):
     monkeypatch.setattr(sc, "settings_path", lambda: str(tmp_path / "nope.json"))
     assert sc.load_config() == StyleConfig()
+
+
+# ----------------------------------------- settings of one molecule's atoms
+
+
+def test_preset_file_carries_nothing_of_one_molecule(tmp_path):
+    cfg = StyleConfig(material_preset="metal", atom_hidden={"3": True},
+                      bond_hidden={"0-1": True}, styled_molecule="4:x",
+                      atom_color_overrides={"1": "#FF0000"},
+                      atom_overrides={"1": {"scale": 2.0}},
+                      ring_overrides={"0-1-2": {"visible": False}},
+                      render_output_path="picture.png")
+    path = tmp_path / "custom.json"
+    assert sc.save_preset(cfg, str(path))
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert not set(saved) & set(sc.NOT_IN_PRESETS)
+    assert saved["material_preset"] == "metal"
+
+
+def test_old_preset_file_does_not_touch_the_molecule(tmp_path):
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps({"material_preset": "metal",
+                                "atom_hidden": {"3": True},
+                                "render_output_path": "other.png"}),
+                    encoding="utf-8")
+    cfg = StyleConfig(atom_hidden={"1": True}, render_output_path="mine.png")
+    assert sc.load_preset(cfg, str(path))
+    assert cfg.material_preset == "metal"
+    assert cfg.atom_hidden == {"1": True}
+    assert cfg.render_output_path == "mine.png"
+
+
+def test_index_settings_are_left_out_for_other_atoms():
+    ethanol, benzene = make_ethanol_like(), make_benzene_like()
+    cfg = StyleConfig(atom_hidden={"1": True}, bond_radius=0.3)
+    # a project from before the signature belongs to the first molecule
+    assert sc.style_for_molecule(cfg, ethanol) is cfg
+    assert cfg.styled_molecule == sc.molecule_signature(ethanol)
+
+    other = sc.style_for_molecule(cfg, benzene)
+    assert other.atom_hidden == {} and other.bond_radius == 0.3
+    assert cfg.atom_hidden == {"1": True}      # back when the edit is undone
+    assert sc.style_for_molecule(cfg, ethanol) is cfg
+
+
+def test_deleted_atom_does_not_move_hidden_atoms_in_the_exports():
+    from blender_export_pro import blender_codegen as bc
+
+    cfg = StyleConfig(atom_hidden={"2": True})
+    bc.generate_script_from_mol(make_ethanol_like(), cfg)
+    smaller = FakeMol(symbols=["C", "O", "H"], bonds=[(0, 1, 1)],
+                      coords=[(0, 0, 0), (1, 0, 0), (2, 0, 0)])
+    script = bc.generate_script_from_mol(smaller, cfg)
+    assert "'visible': False" not in script

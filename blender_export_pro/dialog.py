@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import style_config as sc
-from .blender_codegen import generate_script_from_mol
+from .blender_codegen import generate_script_from_mol, is_hex_color
 from .style_config import (
     AROMATIC_BOND_STYLES,
     ATOM_RADIUS_MODES,
@@ -46,6 +46,7 @@ from .style_config import (
     BOND_COLOR_MODES,
     BOND_STYLES,
     IMAGE_FORMATS,
+    INDEX_FIELDS,
     LABEL_MODES,
     LIGHT_TYPES,
     MATERIAL_PRESETS,
@@ -54,6 +55,9 @@ from .style_config import (
     RING_STYLES,
     SCENE_PRESETS,
     StyleConfig,
+    index_styles_stale,
+    molecule_signature,
+    style_for_molecule,
 )
 from .wheel_guard import install_wheel_guard
 
@@ -269,8 +273,10 @@ class BlenderExportDialog(QDialog):
         row.addWidget(QLabel("Style:"))
         self.preset_combo = QComboBox()
         self.preset_combo.setToolTip(
-            "Bundled style presets. Applying one overwrites the current "
-            "settings; tweak them afterwards under Advanced Settings.")
+            "Bundled style presets. Applying one sets the values that belong "
+            "to it and keeps all others; tweak them afterwards under Advanced "
+            "Settings. Use Reset All Settings to Defaults first to get "
+            "the preset alone.")
         self._presets = sc.list_presets()
         self.preset_combo.addItems(list(self._presets))
         row.addWidget(self.preset_combo, 1)
@@ -334,7 +340,8 @@ class BlenderExportDialog(QDialog):
         self.atom_shape.addItems(ATOM_SHAPES)
         self.atom_shape.setToolTip(
             "uv_sphere: smooth classic spheres · ico_sphere: low-poly look · "
-            "metaball: blobs that merge into an organic surface (Blender only).")
+            "metaball: blobs that merge into an organic surface "
+            "of one color (Blender only).")
         form.addRow("Sphere type:", self.atom_shape)
 
         self.atom_subdivisions = QSpinBox()
@@ -1147,6 +1154,17 @@ class BlenderExportDialog(QDialog):
         ("collection_name", "text"),
     )
 
+    _COLOR_FIELDS = ("bond_color", "ring_color", "single_color",
+                     "label_color", "background_color")
+
+    def _color_ok(self, text) -> bool:
+        """True for a color that can be drawn; tells the user otherwise."""
+        if is_hex_color(text):
+            return True
+        self._context.show_status_message(
+            f"Not a color: '{text}'. Use #RRGGBB, for example #FF8800.", 5000)
+        return False
+
     def _refresh_widgets(self):
         """Push StyleConfig values into all widgets."""
         self._loading = True
@@ -1197,12 +1215,22 @@ class BlenderExportDialog(QDialog):
             elif kind == "bool":
                 setattr(self._cfg, name, widget.isChecked())
             elif kind == "text":
-                setattr(self._cfg, name, widget.text())
+                text, old = widget.text(), str(getattr(self._cfg, name))
+                if (name in self._COLOR_FIELDS and text != old
+                        and not self._color_ok(text)):
+                    widget.setText(old)
+                    continue
+                setattr(self._cfg, name, text)
             elif kind == "int":
                 setattr(self._cfg, name, widget.value())
             else:
                 setattr(self._cfg, name, float(widget.value()))
-        if self._cfg.to_dict() != before:
+        after = self._cfg.to_dict()
+        if after != before:
+            if any(after[name] != before[name] for name in
+                   ("ring_opacity", "ring_thickness", "ring_scale",
+                    "ring_hide_atoms")):
+                self._refresh_ring_table()  # its cells show these values
             self._refresh_preview_if_active()
 
     def _connect_live_updates(self):
@@ -1233,6 +1261,7 @@ class BlenderExportDialog(QDialog):
         # row highlight). An untouched style is not saved into the project.
         if mark and not self._loading:
             self._cfg.mark_touched()
+            self._context.mark_project_modified()
         from . import is_preview_style_active
         try:
             if is_preview_style_active(self._context):
@@ -1274,7 +1303,7 @@ class BlenderExportDialog(QDialog):
     def _set_element_color(self):
         symbol = self.element_symbol.text().strip()
         color = self.element_color.text().strip()
-        if not symbol or not color:
+        if not symbol or not color or not self._color_ok(color):
             return
         symbol = symbol[0].upper() + symbol[1:].lower()
         if not isinstance(self._cfg.element_colors, dict):
@@ -1306,12 +1335,37 @@ class BlenderExportDialog(QDialog):
             return None
         return selected
 
+    _OTHER_MOLECULE = ("Set for another molecule (or before an edit of this "
+                       "one), so not applied.")
+
+    def _index_styles_stale(self) -> bool:
+        """True when the per-atom, -bond and -ring settings do not fit."""
+        return index_styles_stale(self._cfg, self._context.current_molecule)
+
+    def _claim_index_styles(self) -> str:
+        """Before a per-atom, -bond or -ring edit: drop settings of another
+        molecule. Returns a note for the status message."""
+        mol = self._context.current_molecule
+        note = ""
+        if index_styles_stale(self._cfg, mol):
+            for name in INDEX_FIELDS:
+                setattr(self._cfg, name, {})
+            self._update_atom_override_label()
+            self._update_bond_hidden_label()
+            note = " Settings for the previous molecule were removed."
+        if mol is not None:
+            self._cfg.styled_molecule = molecule_signature(mol)
+        return note
+
     def _update_atom_override_label(self):
         sizes = len(self._cfg.atom_overrides or {})
         colors = len(self._cfg.atom_color_overrides or {})
         hidden = sorted((self._cfg.atom_hidden or {}), key=lambda s: int(s)
                         if s.isdigit() else 0)
         parts = []
+        if (sizes or colors or hidden) and self._index_styles_stale():
+            self.atom_override_label.setText(self._OTHER_MOLECULE)
+            return
         if sizes:
             parts.append(f"custom sizes: {sizes}")
         if colors:
@@ -1326,6 +1380,7 @@ class BlenderExportDialog(QDialog):
         selected = self._selected_atoms_or_warn()
         if selected is None:
             return
+        note = self._claim_index_styles()
         if not isinstance(self._cfg.atom_hidden, dict):
             self._cfg.atom_hidden = {}
         for idx in selected:
@@ -1333,11 +1388,11 @@ class BlenderExportDialog(QDialog):
         self._update_atom_override_label()
         self._refresh_preview_if_active()
         self._context.show_status_message(
-            f"Hid {len(selected)} atom(s).", 3000)
+            f"Hid {len(selected)} atom(s).{note}", 5000)
 
     def _show_selected_atoms(self):
         selected = self._selected_atoms_or_warn()
-        if selected is None:
+        if selected is None or self._index_styles_stale():
             return
         if isinstance(self._cfg.atom_hidden, dict):
             for idx in selected:
@@ -1349,6 +1404,7 @@ class BlenderExportDialog(QDialog):
         selected = self._selected_atoms_or_warn()
         if selected is None:
             return
+        note = self._claim_index_styles()
         if not isinstance(self._cfg.atom_overrides, dict):
             self._cfg.atom_overrides = {}
         for idx in selected:
@@ -1356,7 +1412,7 @@ class BlenderExportDialog(QDialog):
         self._update_atom_override_label()
         self._refresh_preview_if_active()
         self._context.show_status_message(
-            f"Size applied to {len(selected)} atom(s).", 3000)
+            f"Size applied to {len(selected)} atom(s).{note}", 5000)
 
     def _scale_selected_atoms(self):
         self._pull_config()
@@ -1372,8 +1428,9 @@ class BlenderExportDialog(QDialog):
         if selected is None:
             return
         color = self.selection_color.text().strip()
-        if not color:
+        if not color or not self._color_ok(color):
             return
+        note = self._claim_index_styles()
         if not isinstance(self._cfg.atom_color_overrides, dict):
             self._cfg.atom_color_overrides = {}
         for idx in selected:
@@ -1381,11 +1438,11 @@ class BlenderExportDialog(QDialog):
         self._update_atom_override_label()
         self._refresh_preview_if_active()
         self._context.show_status_message(
-            f"Color applied to {len(selected)} atom(s).", 3000)
+            f"Color applied to {len(selected)} atom(s).{note}", 5000)
 
     def _reset_selected_atom_sizes(self):
         selected = self._selected_atoms_or_warn()
-        if selected is None:
+        if selected is None or self._index_styles_stale():
             return
         for overrides in (self._cfg.atom_overrides,
                           self._cfg.atom_color_overrides,
@@ -1409,7 +1466,9 @@ class BlenderExportDialog(QDialog):
     def _update_bond_hidden_label(self):
         hidden = sorted(k for k, v in (self._cfg.bond_hidden or {}).items()
                         if v)
-        if hidden:
+        if hidden and self._index_styles_stale():
+            self.bond_hidden_label.setText(self._OTHER_MOLECULE)
+        elif hidden:
             shown = ", ".join(hidden[:10]) + ("…" if len(hidden) > 10 else "")
             self.bond_hidden_label.setText(f"Hidden bonds: {shown}")
         else:
@@ -1449,17 +1508,19 @@ class BlenderExportDialog(QDialog):
         keys = self._bond_keys_in_selection()
         if keys is None:
             return
+        note = self._claim_index_styles()
         if not isinstance(self._cfg.bond_hidden, dict):
             self._cfg.bond_hidden = {}
         for key in keys:
             self._cfg.bond_hidden[key] = True
         self._update_bond_hidden_label()
         self._refresh_preview_if_active()
-        self._context.show_status_message(f"Hid {len(keys)} bond(s).", 3000)
+        self._context.show_status_message(
+            f"Hid {len(keys)} bond(s).{note}", 5000)
 
     def _show_selected_bonds(self):
         keys = self._bond_keys_in_selection()
-        if keys is None:
+        if keys is None or self._index_styles_stale():
             return
         if isinstance(self._cfg.bond_hidden, dict):
             for key in keys:
@@ -1534,6 +1595,8 @@ class BlenderExportDialog(QDialog):
         if self._loading:
             return
         table = self.lights_table
+        old = (self._cfg.custom_lights
+               if isinstance(self._cfg.custom_lights, dict) else {})
         lights = {}
         for r in range(table.rowCount()):
             name = table.cellWidget(r, 0).text().strip() or "Light"
@@ -1541,14 +1604,24 @@ class BlenderExportDialog(QDialog):
             while unique in lights:
                 unique = f"{name}_{k}"
                 k += 1
-            lights[unique] = {
+            spec = old.get(self._light_names[r])
+            spec = dict(spec) if isinstance(spec, dict) else {}
+            color_edit = table.cellWidget(r, 6)
+            color = color_edit.text().strip() or "#FFFFFF"
+            shown = str(spec.get("color", "#FFFFFF"))
+            if color != shown and not self._color_ok(color):
+                color = shown
+                color_edit.setText(color)
+            spec.update({  # the table does not show every value, e.g. size
                 "type": table.cellWidget(r, 1).currentText(),
                 "azimuth": float(table.cellWidget(r, 2).value()),
                 "elevation": float(table.cellWidget(r, 3).value()),
                 "distance": float(table.cellWidget(r, 4).value()),
                 "energy": float(table.cellWidget(r, 5).value()),
-                "color": table.cellWidget(r, 6).text().strip() or "#FFFFFF",
-            }
+                "color": color,
+            })
+            lights[unique] = spec
+        self._light_names = list(lights)
         self._cfg.custom_lights = lights
         self._refresh_preview_if_active()
 
@@ -1599,12 +1672,13 @@ class BlenderExportDialog(QDialog):
                 logging.exception("BlenderExportPro: ring detection failed")
                 return
 
+            cfg = style_for_molecule(self._cfg, mol, claim=False)
             table.setRowCount(len(rings))
             for row, ring in enumerate(rings):
                 key = ring_key(ring)
                 self._ring_keys_by_row.append(key)
-                style = resolve_ring_style(self._cfg, key)
-                overridden = key in (self._cfg.ring_overrides or {})
+                style = resolve_ring_style(cfg, key)
+                overridden = key in (cfg.ring_overrides or {})
 
                 label = QTableWidgetItem(
                     "%d-ring [%s]%s" % (
@@ -1647,13 +1721,15 @@ class BlenderExportDialog(QDialog):
                 size.setValue(style["scale"])
                 table.setCellWidget(row, 6, size)
 
-                handler = lambda *_a, r=row: self._on_ring_cell_changed(r)
-                show.currentTextChanged.connect(handler)
-                atoms.currentTextChanged.connect(handler)
-                color.editingFinished.connect(handler)
-                opacity.valueChanged.connect(handler)
-                thickness.valueChanged.connect(handler)
-                size.valueChanged.connect(handler)
+                for field, signal in (
+                        ("visible", show.currentTextChanged),
+                        ("hide_atoms", atoms.currentTextChanged),
+                        ("color", color.editingFinished),
+                        ("opacity", opacity.valueChanged),
+                        ("thickness", thickness.valueChanged),
+                        ("scale", size.valueChanged)):
+                    signal.connect(lambda *_a, r=row, f=field:
+                                   self._on_ring_cell_changed(r, f))
             table.resizeColumnsToContents()
         finally:
             self._loading = was_loading
@@ -1671,25 +1747,35 @@ class BlenderExportDialog(QDialog):
     def _ring_row_widgets(self, row):
         return tuple(self.ring_table.cellWidget(row, c) for c in range(1, 7))
 
-    def _on_ring_cell_changed(self, row):
+    def _on_ring_cell_changed(self, row, field):
+        """Store the edited value only; the others keep following the
+        global settings."""
         if self._loading or row >= len(self._ring_keys_by_row):
             return
         show, atoms, color, opacity, thickness, size = self._ring_row_widgets(row)
         if show is None:
             return
         key = self._ring_keys_by_row[row]
-        override = {
-            "visible": show.currentText() == "show",
-            "hide_atoms": atoms.currentText() == "hide",
-            "opacity": float(opacity.value()),
-            "thickness": float(thickness.value()),
-            "scale": float(size.value()),
-        }
-        text = color.text().strip()
-        if text:
-            override["color"] = text
+        self._claim_index_styles()
         if not isinstance(self._cfg.ring_overrides, dict):
             self._cfg.ring_overrides = {}
+        override = dict(self._cfg.ring_overrides.get(key) or {})
+        if field == "color":
+            text, old = color.text().strip(), override.get("color") or ""
+            if text == old:  # the field only lost the focus
+                return
+            if text and not self._color_ok(text):
+                color.setText(old)
+                return
+            override["color"] = text
+        else:
+            override[field] = {
+                "visible": lambda: show.currentText() == "show",
+                "hide_atoms": lambda: atoms.currentText() == "hide",
+                "opacity": lambda: float(opacity.value()),
+                "thickness": lambda: float(thickness.value()),
+                "scale": lambda: float(size.value()),
+            }[field]()
         self._cfg.ring_overrides[key] = override
         item = self.ring_table.item(row, 0)
         if item is not None and not item.text().endswith("*"):
@@ -1709,7 +1795,8 @@ class BlenderExportDialog(QDialog):
         if not 0 <= row < len(self._ring_keys_by_row):
             return
         key = self._ring_keys_by_row[row]
-        if isinstance(self._cfg.ring_overrides, dict):
+        if (isinstance(self._cfg.ring_overrides, dict)
+                and not self._index_styles_stale()):
             self._cfg.ring_overrides.pop(key, None)
         self._refresh_ring_table()
         self.ring_table.selectRow(row)
@@ -1719,6 +1806,7 @@ class BlenderExportDialog(QDialog):
         """Show/hide every detected ring's panel+outline in one click."""
         if not self._ring_keys_by_row:
             self._refresh_ring_table()
+        self._claim_index_styles()
         if not isinstance(self._cfg.ring_overrides, dict):
             self._cfg.ring_overrides = {}
         for key in self._ring_keys_by_row:
@@ -1760,6 +1848,7 @@ class BlenderExportDialog(QDialog):
         path = self._presets.get(name)
         if path and sc.load_preset(self._cfg, path):
             self._cfg.mark_touched()  # applying a preset changes the style
+            self._context.mark_project_modified()
             self._refresh_widgets()
             self._refresh_ring_table()
             self._refresh_lights_table()
@@ -1863,13 +1952,12 @@ class BlenderExportDialog(QDialog):
                                     "Selection-only export: no atoms selected.")
                 return
 
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Save 3D Model", "molecule.glb",
-            "glTF binary (*.glb);;USD ASCII (*.usda)")
+        from . import ask_mesh_path
+        path = ask_mesh_path(self)
         if not path:
             return
         try:
-            from .mesh_export import export_mesh_file
+            from .mesh_export import export_mesh_file, export_message
             export_mesh_file(mol, self._cfg, path, selected)
         except Exception as exc:
             logging.exception("BlenderExportPro: mesh export failed")
@@ -1877,7 +1965,7 @@ class BlenderExportDialog(QDialog):
                                  f"3D model export failed:\n{exc}")
             return
         self._context.show_status_message(
-            f"3D model exported: {os.path.basename(path)}", 4000)
+            export_message(self._cfg, path), 8000)
 
     # ------------------------------------------------------------ lifecycle
 
@@ -1888,6 +1976,8 @@ class BlenderExportDialog(QDialog):
         if event.type() == QEvent.Type.WindowActivate and self.isVisible():
             try:
                 self._refresh_ring_table_if_stale()
+                self._update_atom_override_label()
+                self._update_bond_hidden_label()
             except Exception:
                 logging.exception("BlenderExportPro: ring table refresh failed")
         return handled

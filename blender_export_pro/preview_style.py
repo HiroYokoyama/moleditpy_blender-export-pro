@@ -6,8 +6,10 @@ colors, jitter and noise displacement, so users can iterate before exporting.
 """
 
 import logging
+import random
 
 from .blender_codegen import (
+    MATERIAL_OPACITY,
     _custom_light_list,
     bond_inner_direction,
     bond_key,
@@ -15,9 +17,12 @@ from .blender_codegen import (
     dash_bounds,
     extract_geometry,
     extract_rings,
+    fill_light_azimuth,
     hex_to_rgb,
     hidden_atom_indices,
     hidden_bond_keys,
+    linear_to_srgb,
+    material_params,
     noise_displacement,
     resolve_atom_color,
     resolve_atom_radius,
@@ -27,8 +32,10 @@ from .blender_codegen import (
     ring_key,
     ring_outlines_enabled,
     ring_panels_enabled,
+    tinted_linear,
 )
-from .style_config import StyleConfig
+from .mesh_export import _jitter_scale
+from .style_config import StyleConfig, style_for_molecule
 
 try:
     import numpy as np
@@ -58,6 +65,13 @@ def _atom_color(symbol: str, cfg: StyleConfig, orig_index=None) -> tuple:
     return resolve_atom_color(cfg, symbol, orig_index)
 
 
+def _surface_color(cfg: StyleConfig, rgb) -> tuple:
+    """Screen color of an atom or bond with the tint of its material."""
+    if material_params(cfg)["tint"] == [1.0, 1.0, 1.0]:
+        return tuple(rgb)
+    return linear_to_srgb(tinted_linear(cfg, rgb))
+
+
 # NOTE: must never contain keys that draw_preview_style passes to add_mesh
 # explicitly (color, name, smooth_shading) — duplicate kwargs raise TypeError.
 _PREVIEW_MATERIALS = {
@@ -66,9 +80,9 @@ _PREVIEW_MATERIALS = {
     "gold":       {"metallic": 1.0, "roughness": 0.25, "pbr": True},
     "copper":     {"metallic": 1.0, "roughness": 0.35, "pbr": True},
     "iridescent": {"metallic": 0.8, "roughness": 0.15, "pbr": True},
-    "glass":      {"opacity": 0.35, "specular": 1.0},
-    "ice":        {"opacity": 0.45, "specular": 1.0},
-    "gummy":      {"opacity": 0.75, "specular": 0.6},
+    "glass":      {"opacity": MATERIAL_OPACITY["glass"], "specular": 1.0},
+    "ice":        {"opacity": MATERIAL_OPACITY["ice"], "specular": 1.0},
+    "gummy":      {"opacity": MATERIAL_OPACITY["gummy"], "specular": 0.6},
     "matte":      {"specular": 0.05, "diffuse": 1.0},
     "chalk":      {"specular": 0.0, "diffuse": 1.0, "ambient": 0.25},
     "stone":      {"specular": 0.02, "diffuse": 0.95, "ambient": 0.1},
@@ -84,6 +98,8 @@ _PREVIEW_MATERIALS = {
 def _material_kwargs(cfg: StyleConfig) -> dict:
     default = {"specular": 0.5}
     res = dict(_PREVIEW_MATERIALS.get(cfg.material_preset, default))
+    if res.get("pbr") and cfg.roughness_override >= 0.0:
+        res["roughness"] = min(cfg.roughness_override, 1.0)
     res.pop("color", None)
     res.pop("name", None)
     res.pop("smooth_shading", None)
@@ -145,9 +161,9 @@ def _apply_lighting(plotter, cfg: StyleConfig, center, size) -> None:
             strength = cfg.key_light_strength
             dist = cfg.light_distance_scale
             add(key_dir, dist, 1.0 * strength)
-            add((cfg.key_light_azimuth + 180.0, cfg.key_light_elevation * 0.5),
+            add((fill_light_azimuth(cfg), cfg.key_light_elevation * 0.5),
                 dist, cfg.fill_light_strength * strength)
-            add((cfg.key_light_azimuth + 135.0, cfg.key_light_elevation),
+            add((cfg.key_light_azimuth + 180.0, cfg.key_light_elevation),
                 dist, cfg.rim_light_strength * strength)
         
         if hasattr(plotter, "set_environment_texture") and hasattr(pv, "cubemap"):
@@ -226,6 +242,7 @@ def draw_preview_style(mw, mol, cfg: StyleConfig) -> None:
     plotter = getattr(v3d, "plotter", None)
     if mol is None or plotter is None:
         return
+    cfg = style_for_molecule(cfg, mol)
 
     try:
         atoms, bonds = extract_geometry(mol)
@@ -235,7 +252,7 @@ def draw_preview_style(mw, mol, cfg: StyleConfig) -> None:
     if not atoms:
         return
 
-    rng = np.random.default_rng(42)
+    rng = random.Random(42)  # squashes the same atoms as the exports
     mat = _material_kwargs(cfg)
     resolution = 12 if cfg.atom_shape == "ico_sphere" else 24
 
@@ -254,6 +271,8 @@ def draw_preview_style(mw, mol, cfg: StyleConfig) -> None:
     hidden_atoms |= hidden_endpoints
 
     positions = np.array([pos for _s, pos in atoms])
+    # The app picks and measures with the coordinates of the last drawing.
+    v3d.atom_positions_3d = positions
     center = positions.mean(axis=0)
     spans = positions.max(axis=0) - positions.min(axis=0)
     size = float(max(spans.max(), 1.0))
@@ -275,15 +294,14 @@ def draw_preview_style(mw, mol, cfg: StyleConfig) -> None:
             phi_resolution=resolution,
         )
         if cfg.atom_jitter > 0.0:
-            scale = 1.0 + rng.uniform(
-                -cfg.atom_jitter, cfg.atom_jitter, 3) * 0.5
+            scale = np.array(_jitter_scale(rng, cfg.atom_jitter))
             pts = np.asarray(sphere.points)
             sphere.points = (pts - np.array(pos)) * scale + np.array(pos)
         if cfg.deform_atoms:
             _displace(sphere, cfg)
         plotter.add_mesh(
             sphere,
-            color=_atom_color(symbol, cfg, idx),
+            color=_surface_color(cfg, _atom_color(symbol, cfg, idx)),
             name=f"bep_atom_{idx}",
             smooth_shading=cfg.shade_smooth,
             **mat,
@@ -368,7 +386,7 @@ def draw_preview_style(mw, mol, cfg: StyleConfig) -> None:
                         _displace(cyl, cfg)
                     plotter.add_mesh(
                         cyl,
-                        color=c,
+                        color=_surface_color(cfg, c),
                         name=f"bep_bond_{idx}_{k}_dash{di}",
                         smooth_shading=cfg.shade_smooth,
                         **mat,
@@ -381,7 +399,8 @@ def draw_preview_style(mw, mol, cfg: StyleConfig) -> None:
                     and tuple(color_a) != tuple(color_b)
                     and _add_smooth_gradient_bond(
                         plotter, cfg, mat, start + shift, direction, length,
-                        seg_radius, color_a, color_b,
+                        seg_radius, _surface_color(cfg, color_a),
+                        _surface_color(cfg, color_b),
                         f"bep_bond_{idx}_{k}_0")):
                 continue
             for p, (seg_start, seg_end, seg_color) in enumerate(pieces):
@@ -401,7 +420,7 @@ def draw_preview_style(mw, mol, cfg: StyleConfig) -> None:
                     _displace(cyl, cfg)
                 plotter.add_mesh(
                     cyl,
-                    color=seg_color,
+                    color=_surface_color(cfg, seg_color),
                     name=f"bep_bond_{idx}_{k}_{p}",
                     smooth_shading=cfg.shade_smooth,
                     **mat,
