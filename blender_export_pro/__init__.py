@@ -12,7 +12,7 @@ from .style_config import STYLE_NAME, StyleConfig, load_config
 PLUGIN_NAME = "Blender Export Pro"
 # Must stay a literal string: the host's Plugin Manager AST-parses this file
 # and only picks up constant assignments (Name references read as "Unknown").
-PLUGIN_VERSION = "2.0.3"
+PLUGIN_VERSION = "2.1.0"
 __version__ = PLUGIN_VERSION
 PLUGIN_AUTHOR = "HiroYokoyama"
 PLUGIN_DESCRIPTION = (
@@ -93,8 +93,8 @@ def _load_style(data) -> None:
 
 
 def _reset_style() -> None:
-    """File > New: back to the default style, in the panel too."""
-    _style.reset_defaults()
+    """File > New: the style of a fresh start (last preset), in the panel too."""
+    load_config(_style)
     _refresh_panel()
 
 

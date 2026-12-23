@@ -656,3 +656,109 @@ def test_preview_fill_light_in_front_and_rim_behind(monkeypatch):
                       for c in fake_pv.Light.call_args_list)
     assert key[1] < 0 and fill[1] < 0 < rim[1]
     assert key[0] * fill[0] < 0
+
+
+# ------------------------------------------------ what the script does as well
+
+
+@pytest.fixture
+def real_preview(monkeypatch):
+    np_real = pytest.importorskip("numpy")
+    pv_real = pytest.importorskip("pyvista")
+    from blender_export_pro import preview_style
+
+    monkeypatch.setattr(preview_style, "np", np_real)
+    monkeypatch.setattr(preview_style, "pv", pv_real)
+    return preview_style
+
+
+def test_bend_and_twist_match_blender(real_preview):
+    """Values of Blender 4.5: cylinder 0.12 x 1.5 with a Simple Deform modifier."""
+    from blender_export_pro.style_config import StyleConfig
+
+    np = real_preview.np
+    cylinder = real_preview.pv.Cylinder(
+        direction=(0, 0, 1), radius=0.12, height=1.5, resolution=12).points
+    points = np.vstack([[0.0, 0.12, -0.75], [0.0, 0.12, 0.75], cylinder])
+    for style, expected in (
+        ({"deformation_bend": 40.0}, [0.0, 0.242, 0.694]),
+        ({"deformation_bend": -75.0}, [0.0, -0.142, 0.771]),
+        ({"deformation_twist": 40.0}, [0.0, 0.12, 0.75]),
+    ):
+        mesh = types.SimpleNamespace(points=points.copy())
+        real_preview._bend_twist(mesh, StyleConfig(**style), np.zeros(3))
+        assert mesh.points[1] == pytest.approx(expected, abs=1e-3)
+        assert mesh.points[0] == pytest.approx([*expected[:2], -expected[2]], abs=1e-3)
+
+
+@pytest.mark.parametrize("direction", [(0, 0, 1), (0, 0, -1), (1, 0, 0), (0.6, 0.0, 0.8)])
+def test_bond_axes_are_right_handed(real_preview, direction):
+    np = real_preview.np
+    axes = real_preview._bond_axes(np.array(direction, dtype=float))
+    assert np.allclose(axes @ axes.T, np.eye(3))
+    assert np.linalg.det(axes) == pytest.approx(1.0)
+    assert np.allclose(axes[2], direction)
+
+
+def test_bent_bond_keeps_its_middle(real_preview):
+    from blender_export_pro.style_config import StyleConfig
+
+    np = real_preview.np
+    start, end = np.array([1.0, 0.0, 0.0]), np.array([1.0, 0.0, 1.5])
+    direction = np.array([0.0, 0.0, 1.0])
+    straight, _ = real_preview._bond_cylinder(
+        StyleConfig(subdivision_level=2), start, end, direction, 0.1)
+    bent, colors = real_preview._bond_cylinder(
+        StyleConfig(subdivision_level=2, deformation_bend=60.0), start, end,
+        direction, 0.1, lambda t: t)
+    assert len(colors) == bent.n_points == straight.n_points
+    moved = np.linalg.norm(bent.points - straight.points, axis=1)
+    middle = np.abs(straight.points[:, 2] - 0.75) < 0.01
+    assert moved[middle].max() < 0.02 < moved.max()
+
+
+def test_rough_and_smooth_surfaces_differ_without_pbr():
+    from blender_export_pro.preview_style import _material_kwargs
+    from blender_export_pro.style_config import StyleConfig
+
+    smooth = _material_kwargs(StyleConfig(roughness_override=0.1))
+    rough = _material_kwargs(StyleConfig(roughness_override=0.9))
+    assert smooth["specular"] > rough["specular"]
+    assert smooth["specular_power"] > rough["specular_power"]
+    assert "specular_power" not in _material_kwargs(StyleConfig())
+
+
+@pytest.mark.parametrize("style, expected", [
+    ({"background_mode": "color", "background_color": "#336699"}, (0.2, 0.4, 0.6)),
+    ({"scene_preset": "none"}, "#123456"),
+    ({"background_mode": "transparent"}, "#123456"),
+    ({"scene_preset": "dark"}, (0.1, 0.1, 0.13)),
+])
+def test_background_of_the_scene(style, expected):
+    from blender_export_pro.preview_style import _apply_background
+    from blender_export_pro.style_config import StyleConfig
+
+    plotter = MagicMock()
+    _apply_background(plotter, StyleConfig(**style), "#123456")
+    color = plotter.set_background.call_args.args[0]
+    if isinstance(expected, str):
+        assert color == expected
+    else:
+        assert color == pytest.approx(expected, abs=0.01)
+
+
+def test_app_gets_the_drawn_colors(monkeypatch):
+    np_real = pytest.importorskip("numpy")
+    from blender_export_pro import preview_style
+    from blender_export_pro.style_config import StyleConfig
+
+    monkeypatch.setattr(preview_style, "pv", MagicMock())
+    monkeypatch.setattr(preview_style, "np", np_real)
+    mw = _mw_with_plotter(MagicMock())
+    # an earlier, larger molecule
+    mw.view_3d_manager._3d_color_map = {"atom_50": [1, 2, 3], "bond_0": [4, 5, 6]}
+    preview_style.draw_preview_style(
+        mw, make_ethanol_like(), StyleConfig(color_mode="single", single_color="#FF8000"))
+    colors = mw.view_3d_manager._3d_color_map
+    assert "atom_50" not in colors and "bond_0" not in colors
+    assert colors["atom_0"] == [255, 128, 0]

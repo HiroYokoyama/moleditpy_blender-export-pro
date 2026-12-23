@@ -6,6 +6,7 @@ colors, jitter and noise displacement, so users can iterate before exporting.
 """
 
 import logging
+import math
 import random
 
 from .blender_codegen import (
@@ -98,8 +99,13 @@ _PREVIEW_MATERIALS = {
 def _material_kwargs(cfg: StyleConfig) -> dict:
     default = {"specular": 0.5}
     res = dict(_PREVIEW_MATERIALS.get(cfg.material_preset, default))
-    if res.get("pbr") and cfg.roughness_override >= 0.0:
-        res["roughness"] = min(cfg.roughness_override, 1.0)
+    if cfg.roughness_override >= 0.0:
+        rough = min(cfg.roughness_override, 1.0)
+        if res.get("pbr"):
+            res["roughness"] = rough
+        else:  # a rough surface has a weak, wide highlight
+            res["specular"] = 0.9 * (1.0 - rough)
+            res["specular_power"] = min(max(2.0 / max(rough, 0.1) ** 4 - 2.0, 1.0), 128.0)
     res.pop("color", None)
     res.pop("name", None)
     res.pop("smooth_shading", None)
@@ -196,6 +202,100 @@ def _displace(mesh, cfg: StyleConfig) -> None:
         logging.debug("BlenderExportPro: preview displace failed", exc_info=True)
 
 
+def _subdivide(mesh, cfg: StyleConfig):
+    """*mesh* smoothed like the Subdivision modifier, at most two levels."""
+    if cfg.subdivision_level <= 0:
+        return mesh
+    try:
+        level = min(int(cfg.subdivision_level), 2)
+        return mesh.clean().triangulate().subdivide(level, "loop")
+    except Exception:
+        logging.debug("BlenderExportPro: preview subdivision failed", exc_info=True)
+        return mesh
+
+
+def _bond_axes(direction):
+    """Local axes (rows) of a bond object, as Blender's to_track_quat("Z", "Y")."""
+    if abs(direction[2]) > 1.0 - 1e-6:
+        return np.array([[-1.0, 0.0, 0.0], [0.0, -np.sign(direction[2]), 0.0], direction])
+    y = np.array([0.0, 0.0, 1.0]) - direction[2] * direction
+    y /= np.linalg.norm(y)
+    return np.array([np.cross(y, direction), y, direction])
+
+
+def _bend_twist(mesh, cfg: StyleConfig, center, axes=None, scale=1.0) -> None:
+    """Bend, then twist about the local X axis, like the Simple Deform modifier."""
+    if abs(cfg.deformation_bend) <= 0.01 and abs(cfg.deformation_twist) <= 0.01:
+        return
+    try:
+        axes = np.eye(3) if axes is None else axes
+        x, y, z = ((np.asarray(mesh.points, dtype=float) - center) @ axes.T / scale).T
+        if abs(cfg.deformation_bend) > 0.01:
+            factor = math.radians(cfg.deformation_bend) / max(np.ptp(z), 1e-6)
+            angle, arm = z * factor, y - 1.0 / factor
+            y, z = arm * np.cos(angle) + 1.0 / factor, -arm * np.sin(angle)
+        if abs(cfg.deformation_twist) > 0.01:
+            angle = x * math.radians(cfg.deformation_twist) / max(np.ptp(x), 1e-6)
+            y, z = (y * np.cos(angle) - z * np.sin(angle),
+                    y * np.sin(angle) + z * np.cos(angle))
+        mesh.points = np.column_stack([x, y, z]) * scale @ axes + center
+    except Exception:
+        logging.debug("BlenderExportPro: preview bend/twist failed", exc_info=True)
+
+
+def _bond_cylinder(cfg: StyleConfig, start, end, direction, radius, colors_at=None):
+    """Mesh of one bond piece with its deformation, and its point colors.
+
+    *colors_at* gives the colors for the fractions along the bond.
+    """
+    length = float(np.linalg.norm(end - start))
+    center = (start + end) / 2.0
+    sides = max(6, cfg.bond_segments)
+    if cfg.deform_bonds and cfg.subdivision_level > 0:
+        # Rings along the bond, slightly thinner, as the modifier makes them.
+        line = pv.Line(start, end, resolution=2 ** min(int(cfg.subdivision_level), 2))
+        cyl = line.tube(radius=radius * 0.94, n_sides=sides)
+    else:
+        cyl = pv.Cylinder(center=center, direction=direction, radius=radius,
+                          height=length, resolution=sides)
+    colors = None
+    if colors_at is not None:
+        t = np.clip((np.asarray(cyl.points, dtype=float) - start) @ direction / length, 0.0, 1.0)
+        colors = colors_at(t)
+    if cfg.deform_bonds:
+        _displace(cyl, cfg)
+        _bend_twist(cyl, cfg, center, _bond_axes(direction))
+    return cyl, colors
+
+
+def _apply_background(plotter, cfg: StyleConfig, host_color) -> None:
+    """Background of the exported scene, or *host_color* where there is none.
+
+    An HDRI image and a transparent film cannot be shown in the 3D view. The
+    host sets its own background again whenever it draws another style.
+    """
+    if cfg.background_mode == "color":
+        color = hex_to_rgb(cfg.background_color)
+    elif cfg.background_mode == "preset" and cfg.scene_preset != "none":
+        dark = cfg.scene_preset == "dark"
+        color = linear_to_srgb((0.01, 0.01, 0.015) if dark else (0.9, 0.9, 0.92))
+    else:
+        color = host_color
+    try:
+        plotter.set_background(color)
+    except Exception:
+        logging.debug("BlenderExportPro: preview background failed", exc_info=True)
+
+
+def _host_background(mw) -> str:
+    """Background color of the application settings."""
+    try:
+        return str(mw.get_settings().get("background_color", "#919191"))
+    except Exception:
+        logging.debug("BlenderExportPro: no host settings", exc_info=True)
+        return "#919191"
+
+
 def _add_smooth_gradient_bond(plotter, cfg, mat, seg_start, direction,
                               length, radius, color_a, color_b, name) -> bool:
     """One cylinder with per-vertex colors: a genuinely smooth gradient.
@@ -205,19 +305,10 @@ def _add_smooth_gradient_bond(plotter, cfg, mat, seg_start, direction,
     """
     try:
         seg_end = seg_start + direction * length
-        cyl = pv.Cylinder(
-            center=(seg_start + seg_end) / 2.0,
-            direction=direction,
-            radius=radius,
-            height=length,
-            resolution=max(6, cfg.bond_segments),
-        )
-        pts = np.asarray(cyl.points, dtype=float)
-        t = np.clip((pts - seg_start) @ direction / length, 0.0, 1.0)
-        colors = (np.outer(1.0 - t, np.asarray(color_a, dtype=float))
-                  + np.outer(t, np.asarray(color_b, dtype=float)))
-        if cfg.deform_bonds:
-            _displace(cyl, cfg)
+        cyl, colors = _bond_cylinder(
+            cfg, seg_start, seg_end, direction, radius,
+            lambda t: (np.outer(1.0 - t, np.asarray(color_a, dtype=float))
+                       + np.outer(t, np.asarray(color_b, dtype=float))))
         plotter.add_mesh(
             cyl,
             scalars=colors,
@@ -231,6 +322,17 @@ def _add_smooth_gradient_bond(plotter, cfg, mat, seg_start, direction,
         logging.debug("BlenderExportPro: smooth gradient bond failed, "
                       "falling back to slices", exc_info=True)
         return False
+
+
+def _record_atom_colors(v3d, atoms, cfg: StyleConfig) -> None:
+    """Give the app the drawn atom colors instead of those of an earlier drawing."""
+    colors = getattr(v3d, "_3d_color_map", None)
+    if not isinstance(colors, dict):
+        return
+    colors.clear()
+    for idx, (symbol, _pos) in enumerate(atoms):
+        rgb = _surface_color(cfg, _atom_color(symbol, cfg, idx))
+        colors[f"atom_{idx}"] = [int(round(min(max(c, 0.0), 1.0) * 255)) for c in rgb]
 
 
 def draw_preview_style(mw, mol, cfg: StyleConfig) -> None:
@@ -273,6 +375,7 @@ def draw_preview_style(mw, mol, cfg: StyleConfig) -> None:
     positions = np.array([pos for _s, pos in atoms])
     # The app picks and measures with the coordinates of the last drawing.
     v3d.atom_positions_3d = positions
+    _record_atom_colors(v3d, atoms, cfg)
     center = positions.mean(axis=0)
     spans = positions.max(axis=0) - positions.min(axis=0)
     size = float(max(spans.max(), 1.0))
@@ -281,6 +384,7 @@ def draw_preview_style(mw, mol, cfg: StyleConfig) -> None:
         plotter.clear()
     except Exception:
         logging.debug("BlenderExportPro: plotter.clear failed", exc_info=True)
+    _apply_background(plotter, cfg, _host_background(mw))
     _apply_lighting(plotter, cfg, center, size)
 
     for idx, (symbol, pos) in enumerate(atoms):
@@ -293,12 +397,16 @@ def draw_preview_style(mw, mol, cfg: StyleConfig) -> None:
             theta_resolution=resolution,
             phi_resolution=resolution,
         )
+        if cfg.deform_atoms:
+            sphere = _subdivide(sphere, cfg)
+        scale = 1.0
         if cfg.atom_jitter > 0.0:
             scale = np.array(_jitter_scale(rng, cfg.atom_jitter))
             pts = np.asarray(sphere.points)
             sphere.points = (pts - np.array(pos)) * scale + np.array(pos)
         if cfg.deform_atoms:
             _displace(sphere, cfg)
+            _bend_twist(sphere, cfg, np.array(pos), scale=scale)
         plotter.add_mesh(
             sphere,
             color=_surface_color(cfg, _atom_color(symbol, cfg, idx)),
@@ -375,15 +483,7 @@ def draw_preview_style(mw, mol, cfg: StyleConfig) -> None:
                         c = pieces[0][2]
                     dash_start = start + axis * t0 + shift
                     dash_end = start + axis * t1 + shift
-                    cyl = pv.Cylinder(
-                        center=(dash_start + dash_end) / 2.0,
-                        direction=direction,
-                        radius=radius,
-                        height=float(np.linalg.norm(dash_end - dash_start)),
-                        resolution=max(6, cfg.bond_segments),
-                    )
-                    if cfg.deform_bonds:
-                        _displace(cyl, cfg)
+                    cyl, _ = _bond_cylinder(cfg, dash_start, dash_end, direction, radius)
                     plotter.add_mesh(
                         cyl,
                         color=_surface_color(cfg, c),
@@ -396,7 +496,6 @@ def draw_preview_style(mw, mol, cfg: StyleConfig) -> None:
             # the dashed style's solid main line keeps full bond width
             seg_radius = bond_radius if dashed else radius
             if (cfg.bond_color_mode == "gradient"
-                    and tuple(color_a) != tuple(color_b)
                     and _add_smooth_gradient_bond(
                         plotter, cfg, mat, start + shift, direction, length,
                         seg_radius, _surface_color(cfg, color_a),
@@ -409,15 +508,7 @@ def draw_preview_style(mw, mol, cfg: StyleConfig) -> None:
                 seg_len = float(np.linalg.norm(seg_end - seg_start))
                 if seg_len < 1e-6:
                     continue
-                cyl = pv.Cylinder(
-                    center=(seg_start + seg_end) / 2.0,
-                    direction=direction,
-                    radius=seg_radius,
-                    height=seg_len,
-                    resolution=max(6, cfg.bond_segments),
-                )
-                if cfg.deform_bonds:
-                    _displace(cyl, cfg)
+                cyl, _ = _bond_cylinder(cfg, seg_start, seg_end, direction, seg_radius)
                 plotter.add_mesh(
                     cyl,
                     color=_surface_color(cfg, seg_color),
