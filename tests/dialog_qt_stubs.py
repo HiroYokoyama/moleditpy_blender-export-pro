@@ -49,6 +49,18 @@ class Qt:
         ItemIsEditable = 2
 
 
+class QEvent:
+    class Type:
+        WindowActivate = 24
+        WindowDeactivate = 25
+
+    def __init__(self, kind):
+        self._kind = kind
+
+    def type(self):
+        return self._kind
+
+
 class QCloseEvent:
     def __init__(self):
         self._ignored = False
@@ -87,6 +99,9 @@ class QWidget(_Base):
 
     def isVisible(self):
         return self._visible
+
+    def event(self, event):
+        return False
 
     def setMinimumHeight(self, h):
         pass
@@ -502,6 +517,7 @@ def install():
     """Install the stub PySide6 package tree into sys.modules (idempotent)."""
     qt_core = types.ModuleType("PySide6.QtCore")
     qt_core.Qt = Qt
+    qt_core.QEvent = QEvent
 
     qt_gui = types.ModuleType("PySide6.QtGui")
     qt_gui.QCloseEvent = QCloseEvent

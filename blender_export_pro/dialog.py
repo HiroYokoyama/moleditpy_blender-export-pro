@@ -9,7 +9,7 @@ Uses the hide-on-close singleton pattern so state survives while the app runs.
 import logging
 import os
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -1168,6 +1168,20 @@ class BlenderExportDialog(QDialog):
         finally:
             self._loading = False
 
+    def refresh_from_config(self):
+        """Show a style that was changed outside the panel.
+
+        Project load and File > New replace the values of the shared
+        StyleConfig. Widgets left at the old values would be copied over the
+        new style by the next change or export.
+        """
+        self._refresh_widgets()
+        self._refresh_ring_table()
+        self._refresh_lights_table()
+        self._update_atom_override_label()
+        self._update_element_color_label()
+        self._update_bond_hidden_label()
+
     def _pull_config(self):
         """Read all widgets back into StyleConfig."""
         for name, kind in self._WIDGET_FIELDS:
@@ -1199,8 +1213,12 @@ class BlenderExportDialog(QDialog):
     def _on_setting_changed(self, *_args):
         if self._loading:
             return
+        before = self._cfg.to_dict()
         self._pull_config()
-        self._refresh_preview_if_active()
+        # A text field also reports "finished" when it only lost the focus.
+        # That is no change: the style must not get saved into the project.
+        if self._cfg.to_dict() != before:
+            self._refresh_preview_if_active()
 
     def _refresh_preview_if_active(self, mark: bool = True):
         # Every genuine config mutation funnels through here as its final
@@ -1454,6 +1472,7 @@ class BlenderExportDialog(QDialog):
     def _refresh_lights_table(self):
         from .style_config import default_light
         table = self.lights_table
+        was_loading = self._loading
         self._loading = True
         try:
             table.setRowCount(0)
@@ -1503,7 +1522,7 @@ class BlenderExportDialog(QDialog):
                 color.editingFinished.connect(handler)
             table.resizeColumnsToContents()
         finally:
-            self._loading = False
+            self._loading = was_loading
 
     def _rebuild_custom_lights(self):
         if self._loading:
@@ -1557,6 +1576,9 @@ class BlenderExportDialog(QDialog):
         from .blender_codegen import extract_rings, resolve_ring_style, ring_key
 
         table = self.ring_table
+        # _refresh_widgets() can get here through the ring check boxes, with
+        # only some of the widgets updated: its lock must stay on.
+        was_loading = self._loading
         self._loading = True
         try:
             table.setRowCount(0)
@@ -1628,7 +1650,17 @@ class BlenderExportDialog(QDialog):
                 size.valueChanged.connect(handler)
             table.resizeColumnsToContents()
         finally:
-            self._loading = False
+            self._loading = was_loading
+
+    def _refresh_ring_table_if_stale(self):
+        """Rebuild the ring table when it lists another molecule's rings."""
+        from .blender_codegen import extract_rings, ring_key
+
+        mol = self._context.current_molecule
+        rings = [] if mol is None else extract_rings(
+            mol, None, self.ring_aromatic_only.isChecked())
+        if [ring_key(ring) for ring in rings] != self._ring_keys_by_row:
+            self._refresh_ring_table()
 
     def _ring_row_widgets(self, row):
         return tuple(self.ring_table.cellWidget(row, c) for c in range(1, 7))
@@ -1843,18 +1875,30 @@ class BlenderExportDialog(QDialog):
 
     # ------------------------------------------------------------ lifecycle
 
+    def event(self, event):
+        handled = super().event(event)
+        # The host restores a project's molecule only after the plugins' load
+        # handlers, so the rings of an open panel can be read only now.
+        if event.type() == QEvent.Type.WindowActivate and self.isVisible():
+            try:
+                self._refresh_ring_table_if_stale()
+            except Exception:
+                logging.exception("BlenderExportPro: ring table refresh failed")
+        return handled
+
     def closeEvent(self, event: QCloseEvent):
         """Hide instead of destroying (config lives in the shared StyleConfig;
-        nothing is persisted globally — projects save their own style)."""
+        nothing is persisted globally — projects save their own style).
+
+        Every edit is already in the StyleConfig (hiding ends the editing of a
+        text field too), so nothing is copied here: that would also write
+        values nobody edited over the style.
+        """
         try:
             from .preview_style import set_highlighted_ring
             set_highlighted_ring(None)
             self._refresh_preview_if_active(mark=False)  # closing is not a change
         except Exception:
             logging.exception("BlenderExportPro: failed to clear highlight")
-        try:
-            self._pull_config()
-        except Exception:
-            logging.exception("BlenderExportPro: failed to pull config on close")
         event.ignore()
         self.hide()
