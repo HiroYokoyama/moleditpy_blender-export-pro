@@ -568,3 +568,91 @@ def test_draw_preview_with_labels_end_to_end(monkeypatch):
         _mw_with_plotter(plotter), make_benzene_like(),
         StyleConfig(label_mode="symbol_index"))
     plotter.add_point_labels.assert_called_once()
+
+
+def _drawn_preview(monkeypatch, cfg, mol):
+    """(main window, plotter) of a preview drawn with real NumPy."""
+    from blender_export_pro import preview_style
+
+    monkeypatch.setattr(preview_style, "np", pytest.importorskip("numpy"))
+    monkeypatch.setattr(preview_style, "pv", MagicMock())
+    mw = _mw_with_plotter(MagicMock())
+    preview_style.draw_preview_style(mw, mol, cfg)
+    return mw, mw.view_3d_manager.plotter
+
+
+def test_preview_updates_the_coordinates_the_app_measures_with(monkeypatch):
+    from blender_export_pro.style_config import StyleConfig
+
+    mw, _plotter = _drawn_preview(monkeypatch, StyleConfig(), FakeMol(
+        symbols=["C", "O"], coords=[(0, 0, 0), (1.5, 0, 0)], bonds=[]))
+    assert mw.view_3d_manager.atom_positions_3d.tolist() == \
+        [[0.0, 0.0, 0.0], [1.5, 0.0, 0.0]]
+
+
+def test_preview_leaves_out_styles_of_another_molecule(monkeypatch):
+    from blender_export_pro.style_config import StyleConfig
+
+    cfg = StyleConfig(atom_hidden={"0": True}, styled_molecule="9:other")
+    _mw, plotter = _drawn_preview(monkeypatch, cfg, FakeMol(
+        symbols=["C", "O"], coords=[(0, 0, 0), (1.5, 0, 0)], bonds=[]))
+    names = [c.kwargs["name"] for c in plotter.add_mesh.call_args_list]
+    assert names == ["bep_atom_0", "bep_atom_1"]
+
+
+def test_preview_squashes_atoms_like_the_exports(monkeypatch):
+    np = pytest.importorskip("numpy")
+    from blender_export_pro import mesh_export, preview_style
+    from blender_export_pro.style_config import StyleConfig
+
+    spheres = []
+
+    def sphere(radius, center, **_kwargs):
+        spheres.append(types.SimpleNamespace(
+            points=np.array(center) + radius * np.eye(3)))
+        return spheres[-1]
+
+    fake_pv = MagicMock()
+    fake_pv.Sphere.side_effect = sphere
+    monkeypatch.setattr(preview_style, "np", np)
+    monkeypatch.setattr(preview_style, "pv", fake_pv)
+    cfg = StyleConfig(atom_radius_mode="uniform", uniform_radius=1.0,
+                      atom_jitter=0.8)
+    atoms = [("C", (0.0, 0.0, 0.0))]
+    preview_style.draw_preview_style(
+        _mw_with_plotter(MagicMock()),
+        FakeMol(symbols=["C"], coords=[(0, 0, 0)], bonds=[]), cfg)
+    (group, _rgba), = mesh_export.build_color_groups(atoms, [], cfg).values()
+    for axis in range(3):
+        extent = max(p[axis] for p in group.positions)
+        assert spheres[0].points[axis][axis] == pytest.approx(extent)
+
+
+def test_preview_shows_tint_and_roughness(monkeypatch):
+    from blender_export_pro import preview_style
+    from blender_export_pro.style_config import StyleConfig
+
+    cfg = StyleConfig(material_preset="gold", color_mode="single",
+                      single_color="#FFFFFF", roughness_override=0.9)
+    _mw, plotter = _drawn_preview(monkeypatch, cfg, FakeMol(
+        symbols=["C"], coords=[(0, 0, 0)], bonds=[]))
+    drawn = plotter.add_mesh.call_args.kwargs
+    assert drawn["roughness"] == 0.9
+    assert drawn["color"] == pytest.approx((1.0, 0.8914, 0.6190), abs=1e-3)
+    assert preview_style._surface_color(StyleConfig(), (0.1, 0.2, 0.3)) == \
+        (0.1, 0.2, 0.3)
+
+
+def test_preview_fill_light_in_front_and_rim_behind(monkeypatch):
+    np = pytest.importorskip("numpy")
+    from blender_export_pro import preview_style
+    from blender_export_pro.style_config import StyleConfig
+
+    fake_pv = types.SimpleNamespace(Light=MagicMock())
+    monkeypatch.setattr(preview_style, "pv", fake_pv)
+    monkeypatch.setattr(preview_style, "np", np)
+    preview_style._apply_lighting(MagicMock(), StyleConfig(), np.zeros(3), 5.0)
+    key, fill, rim = (c.kwargs["position"]
+                      for c in fake_pv.Light.call_args_list)
+    assert key[1] < 0 and fill[1] < 0 < rim[1]
+    assert key[0] * fill[0] < 0

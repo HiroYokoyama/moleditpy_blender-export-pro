@@ -251,15 +251,16 @@ def index_styles_stale(cfg: StyleConfig, mol) -> bool:
     return molecule_signature(mol) not in ("", cfg.styled_molecule)
 
 
-def style_for_molecule(cfg: StyleConfig, mol) -> StyleConfig:
+def style_for_molecule(cfg: StyleConfig, mol, claim: bool = True) -> StyleConfig:
     """*cfg*, without settings whose atom numbers mean other atoms in *mol*.
 
     *cfg* keeps them, so they come back when an edit is undone. Settings of a
-    project saved before the signature existed are taken to fit *mol*.
+    project saved before the signature existed are taken to fit *mol*, and
+    with *claim* belong to it from then on.
     """
     if not any(getattr(cfg, name) for name in INDEX_FIELDS):
         return cfg
-    if not cfg.styled_molecule:
+    if claim and not cfg.styled_molecule:
         cfg.styled_molecule = molecule_signature(mol)
     if not index_styles_stale(cfg, mol):
         return cfg

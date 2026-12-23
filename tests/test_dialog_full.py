@@ -439,7 +439,7 @@ def test_on_ring_cell_changed_sets_override(dlg_mod):
     show, atoms, color, opacity, thickness, size = dlg._ring_row_widgets(0)
     show.setCurrentText("hide")
     color.setText("#ABCDEF")
-    dlg._on_ring_cell_changed(0)
+    dlg._on_ring_cell_changed(0, "color")
     key = dlg._ring_keys_by_row[0]
     assert cfg.ring_overrides[key]["visible"] is False
     assert cfg.ring_overrides[key]["color"] == "#ABCDEF"
@@ -450,7 +450,7 @@ def test_on_ring_cell_changed_invalid_row_noop(dlg_mod):
     dlg, ctx, cfg = _make_dialog(dlg_mod)
     ctx.current_molecule = make_benzene_like()
     dlg._refresh_ring_table()
-    dlg._on_ring_cell_changed(5)  # out of range
+    dlg._on_ring_cell_changed(5, "visible")  # out of range
     assert cfg.ring_overrides == {}
 
 
@@ -459,7 +459,7 @@ def test_on_ring_cell_changed_while_loading_noop(dlg_mod):
     ctx.current_molecule = make_benzene_like()
     dlg._refresh_ring_table()
     dlg._loading = True
-    dlg._on_ring_cell_changed(0)
+    dlg._on_ring_cell_changed(0, "visible")
     assert cfg.ring_overrides == {}
     dlg._loading = False
 
@@ -899,3 +899,113 @@ def test_a_broken_old_panel_does_not_stop_the_plugin(panel, monkeypatch):
     monkeypatch.setattr(old, "_cfg", None)
     plugin.initialize(ctx)
     assert plugin.get_style() is not None
+
+
+# ------------------------------------------------- settings of numbered atoms
+
+
+def test_atom_styles_of_another_molecule_are_dropped_by_an_edit(dlg_mod):
+    from blender_export_pro.style_config import molecule_signature
+    dlg, ctx, cfg = _make_dialog(dlg_mod)
+    ctx.current_molecule = make_ethanol_like()
+    ctx.get_selected_atom_indices.return_value = [1]
+    dlg._hide_selected_atoms()
+    assert cfg.styled_molecule == molecule_signature(ctx.current_molecule)
+
+    ctx.current_molecule = make_benzene_like()
+    dlg._update_atom_override_label()
+    assert "another molecule" in dlg.atom_override_label.text()
+    dlg._show_selected_atoms()                    # nothing hidden here
+    assert cfg.atom_hidden == {"1": True}
+
+    ctx.get_selected_atom_indices.return_value = [4]
+    dlg._hide_selected_atoms()
+    assert cfg.atom_hidden == {"4": True}
+    assert "removed" in ctx.show_status_message.call_args[0][0]
+
+
+def test_ring_table_does_not_claim_an_old_project(dlg_mod):
+    """It is filled while the previous molecule is still in the view."""
+    from blender_export_pro.style_config import StyleConfig
+    cfg = StyleConfig(ring_overrides={"0-1-2-3-4-5": {"visible": False}})
+    dlg, ctx, cfg = _make_dialog(dlg_mod, cfg=cfg)
+    ctx.current_molecule = make_benzene_like()
+    dlg.refresh_from_config()
+    assert cfg.styled_molecule == ""
+
+
+def test_changed_style_marks_the_project_modified(dlg_mod):
+    dlg, ctx, _cfg = _make_dialog(dlg_mod)
+    dlg._refresh_preview_if_active(mark=False)
+    dlg.refresh_from_config()
+    ctx.mark_project_modified.assert_not_called()
+    dlg.bond_radius.setValue(0.5)
+    ctx.mark_project_modified.assert_called()
+
+
+# ------------------------------------------------------------ invalid colors
+
+
+def test_invalid_color_is_refused_and_the_old_one_shown(dlg_mod):
+    dlg, ctx, cfg = _make_dialog(dlg_mod)
+    old = cfg.bond_color
+    dlg.bond_color.setText("red")
+    dlg.bond_color.editingFinished.emit()
+    assert cfg.bond_color == old and dlg.bond_color.text() == old
+    assert "Not a color" in ctx.show_status_message.call_args[0][0]
+    dlg.bond_color.setText("#F80")
+    dlg.bond_color.editingFinished.emit()
+    assert cfg.bond_color == "#F80"
+
+
+def test_invalid_element_atom_ring_and_light_colors(dlg_mod):
+    dlg, ctx, cfg = _make_dialog(dlg_mod)
+    dlg.element_symbol.setText("C")
+    dlg.element_color.setText("red")
+    dlg._set_element_color()
+    assert cfg.element_colors == {}
+
+    ctx.current_molecule = make_benzene_like()
+    ctx.get_selected_atom_indices.return_value = [1]
+    dlg.selection_color.setText("#12")
+    dlg._color_selected_atoms()
+    assert cfg.atom_color_overrides == {}
+
+    dlg._refresh_ring_table()
+    dlg._ring_row_widgets(0)[2].setText("red")
+    dlg._on_ring_cell_changed(0, "color")
+    assert not (cfg.ring_overrides.get("0-1-2-3-4-5") or {}).get("color")
+    assert dlg._ring_row_widgets(0)[2].text() == ""
+
+    dlg._add_light()
+    cell = dlg.lights_table.cellWidget(0, 6)
+    cell.setText("red")
+    dlg._rebuild_custom_lights()
+    assert cfg.custom_lights["Light1"]["color"] == cell.text() == "#FFFFFF"
+
+
+# -------------------------------------------------------------- table edits
+
+
+def test_renamed_light_keeps_its_size_and_can_be_removed(dlg_mod):
+    from blender_export_pro.style_config import StyleConfig
+    dlg, _ctx, cfg = _make_dialog(dlg_mod, cfg=StyleConfig(
+        custom_lights={"A": {"energy": 10.0, "size": 7.0}}))
+    dlg.lights_table.cellWidget(0, 0).setText("B")
+    dlg._rebuild_custom_lights()
+    assert list(cfg.custom_lights) == ["B"]
+    assert cfg.custom_lights["B"]["size"] == 7.0
+    dlg.lights_table.selectRow(0)
+    dlg._remove_light()
+    assert cfg.custom_lights == {}
+
+
+def test_one_ring_cell_leaves_the_other_values_global(dlg_mod):
+    dlg, ctx, cfg = _make_dialog(dlg_mod)
+    ctx.current_molecule = make_benzene_like()
+    dlg._refresh_ring_table()
+    dlg._ring_row_widgets(0)[3].setValue(0.25)
+    assert cfg.ring_overrides == {"0-1-2-3-4-5": {"opacity": 0.25}}
+    dlg.ring_thickness.setValue(0.4)
+    assert dlg._ring_row_widgets(0)[4].value() == pytest.approx(0.4)
+    assert dlg._ring_row_widgets(0)[3].value() == pytest.approx(0.25)

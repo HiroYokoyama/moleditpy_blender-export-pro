@@ -699,3 +699,16 @@ def test_generate_script_from_mol_empty_selection_raises():
     mol = FakeMol([], [], [])
     with pytest.raises(ValueError):
         bc.generate_script_from_mol(mol, StyleConfig())
+
+
+def test_short_hex_color():
+    assert bc.hex_to_rgb("#F80") == bc.hex_to_rgb("#FF8800")
+    assert bc.is_hex_color("#F80") and bc.is_hex_color("ff8800")
+    assert not any(bc.is_hex_color(t) for t in ("red", "", None, "#12", "#GGG"))
+
+
+def test_srgb_to_linear_and_back():
+    assert bc.srgb_to_linear((0.0, 0.5, 1.0)) == pytest.approx(
+        (0.0, 0.21404, 1.0), abs=1e-5)
+    assert bc.linear_to_srgb(bc.srgb_to_linear((0.02, 0.5, 0.9))) == \
+        pytest.approx((0.02, 0.5, 0.9))
