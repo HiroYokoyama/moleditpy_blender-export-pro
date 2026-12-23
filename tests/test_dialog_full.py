@@ -555,6 +555,22 @@ def test_apply_preset_loads_and_activates(dlg_mod):
     ctx.show_status_message.assert_called()
 
 
+def test_apply_preset_that_switches_a_ring_box_applies_completely(
+        dlg_mod, monkeypatch):
+    """The ring box rebuilds the ring table; that unlocked the live updates
+    and the old values of the other widgets came back over the preset."""
+    from blender_export_pro import style_config
+    from blender_export_pro.style_config import StyleConfig
+    monkeypatch.setattr(style_config, "save_last_preset", lambda name: None)
+    dlg, _ctx, cfg = _make_dialog(dlg_mod, cfg=StyleConfig(
+        material_preset="gold", scene_preset="dark", ring_hide_atoms=True))
+    dlg.preset_combo.setCurrentText("Hexagon Outline")
+    dlg._apply_preset()
+    assert cfg.ring_hide_atoms is False
+    assert cfg.material_preset == "plastic"
+    assert dlg.material_preset.currentText() == "plastic"
+
+
 def test_load_preset_file_from_disk(dlg_mod, tmp_path):
     import json
     dlg, ctx, cfg = _make_dialog(dlg_mod)
@@ -696,14 +712,24 @@ def test_export_mesh_failure_shows_critical(dlg_mod, monkeypatch, tmp_path):
 # --------------------------------------------------------------- lifecycle
 
 
-def test_close_event_hides_and_pulls_config(dlg_mod):
+def test_close_event_hides_and_keeps_edits(dlg_mod):
     dlg, _ctx, cfg = _make_dialog(dlg_mod)
     dlg.collection_name.setText("ClosedName")
+    dlg.collection_name.editingFinished.emit()
     event = dialog_qt_stubs.QCloseEvent()
     dlg.closeEvent(event)
     assert dlg._hidden is True
     assert event._ignored is True
     assert cfg.collection_name == "ClosedName"
+
+
+def test_close_event_does_not_write_unedited_widgets(dlg_mod):
+    """Closing used to copy every widget over the style, edited or not."""
+    dlg, _ctx, cfg = _make_dialog(dlg_mod)
+    cfg.material_preset = "gold"   # changed outside the panel
+    dlg.closeEvent(dialog_qt_stubs.QCloseEvent())
+    assert cfg.material_preset == "gold"
+    assert cfg.is_touched() is False
 
 
 def test_close_event_swallows_highlight_exception(dlg_mod, monkeypatch):
@@ -716,10 +742,160 @@ def test_close_event_swallows_highlight_exception(dlg_mod, monkeypatch):
     assert dlg._hidden is True
 
 
-def test_close_event_swallows_pull_config_exception(dlg_mod, monkeypatch):
-    dlg, _ctx, _cfg = _make_dialog(dlg_mod)
-    monkeypatch.setattr(dlg, "_pull_config",
-                        lambda: (_ for _ in ()).throw(RuntimeError("x")))
-    event = dialog_qt_stubs.QCloseEvent()
-    dlg.closeEvent(event)  # must not raise
-    assert dlg._hidden is True
+# ------------------------------------------- style changed outside the panel
+
+
+@pytest.fixture
+def panel(dlg_mod):
+    """The plugin with its real panel created, as after open_panel()."""
+    import blender_export_pro as plugin
+
+    ctx = make_context()
+    windows = {}
+    ctx.get_window.side_effect = windows.get
+    ctx.register_window.side_effect = windows.__setitem__
+    ctx.current_molecule = None
+    plugin.initialize(ctx)
+    plugin.get_style().reset_defaults()
+    plugin.open_panel(ctx)
+    ctx.load = ctx.register_load_handler.call_args[0][0]
+    ctx.reset = ctx.register_document_reset_handler.call_args[0][0]
+    ctx.save = ctx.register_save_handler.call_args[0][0]
+    return plugin, ctx, windows["panel"]
+
+
+def _project_b():
+    """A saved style that differs from the defaults in every kind of widget,
+    and switches the two ring check boxes that rebuild the ring table."""
+    from blender_export_pro.style_config import StyleConfig
+
+    return StyleConfig(
+        atom_radius_scale=0.8, bond_radius=0.25, bond_segments=12,
+        ring_style="panel", ring_aromatic_only=False, ring_hide_atoms=True,
+        material_preset="gold", color_mode="single", single_color="#123456",
+        scene_preset="dark", collection_name="ProjectB",
+        custom_lights={"Lamp": {
+            "type": "SUN", "azimuth": 10.0, "elevation": 20.0,
+            "distance": 3.0, "energy": 5.0, "color": "#FF0000", "size": 1.0}},
+        element_colors={"C": "#445566"}, atom_hidden={"3": True},
+        bond_hidden={"0-1": True}).to_dict()
+
+
+def test_panel_follows_a_loaded_project(panel):
+    plugin, ctx, dlg = panel
+    dlg.material_preset.setCurrentText("glass")      # project A
+    data = _project_b()
+    ctx.reset()
+    ctx.load(data)
+
+    assert plugin.get_style().to_dict() == data
+    assert dlg.material_preset.currentText() == "gold"
+    assert dlg.bond_radius.value() == pytest.approx(0.25)
+    assert dlg.single_color.text() == "#123456"
+    assert dlg.lights_table.rowCount() == 1
+    assert "C=#445566" in dlg.element_color_label.text()
+    assert "hidden atoms [3]" in dlg.atom_override_label.text()
+    assert "0-1" in dlg.bond_hidden_label.text()
+
+    # exporting, closing and opening the panel again keep project B's style
+    dlg._pull_config()
+    dlg.closeEvent(dialog_qt_stubs.QCloseEvent())
+    plugin.open_panel(ctx)
+    assert ctx.save() == data
+
+
+def test_editing_after_a_load_changes_only_that_setting(panel):
+    _plugin, ctx, dlg = panel
+    data = _project_b()
+    ctx.load(data)
+    dlg.bond_radius.setValue(0.4)
+    assert ctx.save() == dict(data, bond_radius=0.4)
+
+
+def test_panel_follows_file_new_without_touching_the_style(panel):
+    from blender_export_pro.style_config import StyleConfig
+
+    plugin, ctx, dlg = panel
+    ctx.load(_project_b())
+    ctx.reset()
+    assert dlg.material_preset.currentText() == StyleConfig().material_preset
+    assert dlg.lights_table.rowCount() == 0
+    dlg.single_color.editingFinished.emit()   # a text field loses the focus
+    dlg.closeEvent(dialog_qt_stubs.QCloseEvent())
+    plugin.open_panel(ctx)
+    assert plugin.get_style().to_dict() == StyleConfig().to_dict()
+    assert ctx.save() is None                 # nothing to save in the project
+
+
+def test_reopened_panel_lists_the_rings_of_the_current_molecule(panel):
+    plugin, ctx, dlg = panel
+    assert dlg._ring_keys_by_row == []
+    dlg.closeEvent(dialog_qt_stubs.QCloseEvent())
+    ctx.current_molecule = make_benzene_like()
+    plugin.open_panel(ctx)
+    assert dlg._ring_keys_by_row == ["0-1-2-3-4-5"]
+
+
+def test_open_panel_window_lists_new_rings_when_activated(panel):
+    """The host restores the molecule after the load handlers have run."""
+    _plugin, ctx, dlg = panel
+    event = dialog_qt_stubs.QEvent
+    ctx.current_molecule = make_benzene_like()
+    dlg.event(event(event.Type.WindowDeactivate))
+    assert dlg._ring_keys_by_row == []
+    dlg.event(event(event.Type.WindowActivate))
+    assert dlg._ring_keys_by_row == ["0-1-2-3-4-5"]
+    row = dlg.ring_table.cellWidget(0, 1)
+    dlg.event(event(event.Type.WindowActivate))
+    assert dlg.ring_table.cellWidget(0, 1) is row   # same rings: left alone
+
+    ctx.current_molecule = object()                 # unreadable molecule
+    dlg.ring_aromatic_only.isChecked = lambda: 1 / 0
+    dlg.event(event(event.Type.WindowActivate))     # must not raise
+
+
+def test_a_failing_panel_refresh_does_not_stop_the_load(panel, monkeypatch):
+    plugin, ctx, dlg = panel
+    monkeypatch.setattr(dlg, "_refresh_widgets", lambda: 1 / 0)
+    ctx.load(_project_b())
+    assert plugin.get_style().material_preset == "gold"
+
+
+def test_text_read_by_a_button_first_is_still_a_change(panel, monkeypatch):
+    """On macOS a click on a button leaves the focus in the text field, so
+    the export reads the new text before the field reports "finished"."""
+    from blender_export_pro import dialog
+
+    _plugin, ctx, dlg = panel
+    monkeypatch.setattr(dialog.QMessageBox, "warning", lambda *a: None)
+    dlg._export_script()
+    assert ctx.save() is None                 # exporting alone is no change
+    dlg.collection_name.setText("Typed")
+    dlg._export_script()
+    dlg.collection_name.editingFinished.emit()
+    assert ctx.save()["collection_name"] == "Typed"
+
+
+@pytest.mark.parametrize("edited", [True, False])
+def test_plugin_reload_replaces_the_panel_and_keeps_the_style(panel, edited):
+    """The host keeps plugin windows, but the old panel's style is dead."""
+    plugin, ctx, old = panel
+    old.hide = old.deleteLater = lambda: None
+    if edited:
+        old.material_preset.setCurrentText("glass")
+    before = plugin.get_style().to_dict()
+    plugin.initialize(ctx)
+    assert (ctx.save() == before) if edited else (ctx.save() is None)
+    assert plugin.get_style().to_dict() == before
+
+    plugin.open_panel(ctx)
+    new = ctx.get_window("panel")
+    assert new is not old
+    assert new._cfg is plugin.get_style()
+
+
+def test_a_broken_old_panel_does_not_stop_the_plugin(panel, monkeypatch):
+    plugin, ctx, old = panel
+    monkeypatch.setattr(old, "_cfg", None)
+    plugin.initialize(ctx)
+    assert plugin.get_style() is not None

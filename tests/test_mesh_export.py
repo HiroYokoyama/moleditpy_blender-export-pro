@@ -118,7 +118,8 @@ def test_usda_structure():
     usda = me.build_usda(atoms, bonds, StyleConfig())
     assert usda.startswith("#usda 1.0")
     assert usda.count("def Sphere") == 7        # 6 C + 1 Cl
-    assert usda.count("def Cylinder") == len(bonds)
+    # 6 aromatic bonds drawn as double bonds, 1 single bond
+    assert usda.count("def Cylinder") == 6 * 2 + 1
     assert "primvars:displayColor" in usda
 
 
@@ -246,7 +247,8 @@ def test_usda_gradient_bonds_emit_slices():
     cfg = StyleConfig(bond_color_mode="gradient")
     usda = me.build_usda(atoms, bonds, cfg)
     from blender_export_pro.blender_codegen import GRADIENT_BOND_PIECES
-    assert usda.count("def Cylinder") == len(bonds) * GRADIENT_BOND_PIECES
+    # C-C, C=O (two lines) and C-H
+    assert usda.count("def Cylinder") == (1 + 2 + 1) * GRADIENT_BOND_PIECES
 
 
 def test_noise_displacement_field():

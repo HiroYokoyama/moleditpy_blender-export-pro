@@ -298,6 +298,68 @@ def dash_bounds(count=DASH_COUNT, duty=DASH_DUTY):
     return out
 
 
+def bond_cylinders(cfg: StyleConfig, atoms, bond, color_a, color_b,
+                   aromatic_rings=None) -> list:
+    """Cylinders that draw one bond: [(start, end, radius, color)].
+
+    One line for a single bond, two or three parallel lines for a double or
+    triple bond, a solid plus a dashed line for the "dashed" aromatic style.
+    Used by the glTF/USD writers. Offsets and thickness must stay the same as
+    in create_bond() of the generated script and in the preview.
+    """
+    i, j = bond[0], bond[1]
+    aromatic = bool(bond[3]) if len(bond) > 3 else False
+    order, dashed = resolve_aromatic_display(cfg, bond[2], aromatic)
+    start, end = atoms[i][1], atoms[j][1]
+    axis = [end[k] - start[k] for k in range(3)]
+    length = math.sqrt(sum(c * c for c in axis))
+    if length < 1e-6:
+        return []
+
+    radius = max(cfg.bond_radius, 0.01)
+    pieces = bond_piecewise(cfg, start, end, color_a, color_b)
+    if order <= 1:
+        return [(a, b, radius, color) for a, b, color in pieces]
+
+    ux, uy, uz = (c / length for c in axis)
+    # direction x Z, or direction x Y for a bond along Z
+    perp = (-uz, 0.0, ux) if abs(uz) > 0.99 else (uy, -ux, 0.0)
+    norm = math.sqrt(sum(c * c for c in perp))
+    perp = tuple(c / norm for c in perp)
+
+    def moved(point, direction, distance):
+        return tuple(point[k] + direction[k] * distance for k in range(3))
+
+    offset = cfg.multi_bond_offset
+    thin = max(radius * cfg.multi_bond_scale, 0.01)
+    if dashed:
+        # the solid main line stays on the axis at full bond width
+        lines = [(0.0, radius)]
+    elif order == 2:
+        lines = [(-offset / 2.0, thin), (offset / 2.0, thin)]
+    else:
+        lines = [(-offset, thin), (0.0, thin), (offset, thin)]
+    cylinders = [(moved(a, perp, shift), moved(b, perp, shift), rad, color)
+                 for shift, rad in lines for a, b, color in pieces]
+
+    if dashed:
+        inner = bond_inner_direction(atoms, aromatic_rings, i, j) or perp
+        for t0, t1 in dash_bounds():
+            tm = (t0 + t1) / 2.0
+            if cfg.bond_color_mode == "gradient":
+                color = tuple(
+                    round(color_a[k] + (color_b[k] - color_a[k]) * tm, 4)
+                    for k in range(3))
+            elif cfg.bond_color_mode == "split":
+                color = tuple(color_a if tm < 0.5 else color_b)
+            else:
+                color = pieces[0][2]
+            cylinders.append((
+                moved(moved(start, axis, t0), inner, offset),
+                moved(moved(start, axis, t1), inner, offset), thin, color))
+    return cylinders
+
+
 def ring_key(indices) -> str:
     """Stable identifier for a ring: sorted atom indices, e.g. '0-1-2-3-4-5'."""
     return "-".join(str(i) for i in sorted(int(i) for i in indices))
@@ -368,15 +430,17 @@ def _atom_records(atoms, cfg: StyleConfig, atom_keys=None, hidden_atoms=None):
         orig = atom_keys[pos_idx] if atom_keys else pos_idx
         radius = resolve_atom_radius(cfg, symbol, orig)
         color = resolve_atom_color(cfg, symbol, orig)
-        records.append(
-            {
-                "symbol": symbol,
-                "pos": [round(c, 6) for c in pos],
-                "radius": round(radius, 6),
-                "color": [round(c, 4) for c in color],
-                "visible": pos_idx not in hidden,
-            }
-        )
+        record = {
+            "symbol": symbol,
+            "pos": [round(c, 6) for c in pos],
+            "radius": round(radius, 6),
+            "color": [round(c, 4) for c in color],
+            "visible": pos_idx not in hidden,
+        }
+        if color != resolve_atom_color(cfg, symbol):
+            # per-atom color: this atom cannot use its element's material
+            record["own_color"] = True
+        records.append(record)
     return records
 
 
@@ -817,7 +881,11 @@ def create_atom(coll, index, rec):
         obj.scale = tuple(
             1.0 + random.uniform(-ATOM_JITTER, ATOM_JITTER) * 0.5 for _ in range(3))
 
-    mat = make_material("Mat_%s_%s" % (MAT_PRESET, rec["symbol"]), rec["color"])
+    mat_name = "Mat_%s_%s" % (MAT_PRESET, rec["symbol"])
+    if rec.get("own_color"):
+        # the element's shared material would drop this color or spread it
+        mat_name += "_" + _color_key(rec["color"])
+    mat = make_material(mat_name, rec["color"])
     if obj.data and hasattr(obj.data, "materials"):
         obj.data.materials.append(mat)
     link_to(coll, obj)

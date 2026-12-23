@@ -12,7 +12,7 @@ from .style_config import STYLE_NAME, StyleConfig, load_config
 PLUGIN_NAME = "Blender Export Pro"
 # Must stay a literal string: the host's Plugin Manager AST-parses this file
 # and only picks up constant assignments (Name references read as "Unknown").
-PLUGIN_VERSION = "2.0.1"
+PLUGIN_VERSION = "2.0.2"
 __version__ = PLUGIN_VERSION
 PLUGIN_AUTHOR = "HiroYokoyama"
 PLUGIN_DESCRIPTION = (
@@ -35,6 +35,7 @@ def initialize(context) -> None:
     global _context, _style
     _context = context
     _style = load_config()
+    _take_over_old_panel(context)
 
     context.add_menu_action(
         "Extensions/Blender Export Pro…", lambda: open_panel(context))
@@ -46,7 +47,31 @@ def initialize(context) -> None:
 
     context.register_save_handler(_save_style)
     context.register_load_handler(_load_style)
-    context.register_document_reset_handler(_style.reset_defaults)
+    context.register_document_reset_handler(_reset_style)
+
+
+def _take_over_old_panel(context) -> None:
+    """After a plugin reload: keep the style, drop the panel made before it.
+
+    The host keeps plugin windows across a reload. The old panel edits and
+    exports a StyleConfig that nothing else uses any more, so it would ignore
+    every project opened from now on.
+    """
+    old = context.get_window("panel")
+    if old is None:
+        return
+    try:
+        data = old._cfg.to_dict()
+        if not isinstance(data, dict):
+            return
+        _style.update_from_dict(data)
+        if old._cfg.is_touched():
+            _style.mark_touched()
+        context.register_window("panel", None)
+        old.hide()
+        old.deleteLater()
+    except Exception:
+        logging.exception("BlenderExportPro: could not replace the old panel")
 
 
 def _save_style():
@@ -64,6 +89,24 @@ def _load_style(data) -> None:
     _style.update_from_dict(data)
     if isinstance(data, dict) and data:
         _style.mark_touched()
+    _refresh_panel()
+
+
+def _reset_style() -> None:
+    """File > New: back to the default style, in the panel too."""
+    _style.reset_defaults()
+    _refresh_panel()
+
+
+def _refresh_panel() -> None:
+    """Make an already created panel (visible or hidden) show the live style."""
+    win = _context.get_window("panel") if _context is not None else None
+    if win is None:
+        return
+    try:
+        win.refresh_from_config()
+    except Exception:
+        logging.exception("BlenderExportPro: panel refresh failed")
 
 
 def get_style() -> StyleConfig:
@@ -144,6 +187,7 @@ def open_panel(context) -> None:
     """Show the config dialog (hide-on-close singleton)."""
     win = context.get_window("panel")
     if win is not None:
+        _refresh_panel()  # style and molecule may have changed while hidden
         try:
             win.show()
             win.raise_()

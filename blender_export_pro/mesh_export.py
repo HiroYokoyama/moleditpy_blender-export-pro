@@ -15,8 +15,8 @@ import struct
 
 from .blender_codegen import (
     _ring_records,
+    bond_cylinders,
     bond_key,
-    bond_piecewise,
     extract_geometry,
     extract_rings,
     hidden_atom_indices,
@@ -243,12 +243,15 @@ def _oriented_transform(start, end, radius):
 
 
 def build_color_groups(atoms, bonds, cfg: StyleConfig, atom_keys=None,
-                       rings=None, ring_keys=None):
+                       rings=None, ring_keys=None, aromatic_rings=None):
     """Merge all geometry into {color_hexkey: (_ColorGroup, rgb)}.
 
     Honors hidden hydrogens and ring atom/bond hiding so the exported mesh
-    matches the preview and the Blender script.
+    matches the preview and the Blender script. *aromatic_rings* (default:
+    *rings*) tells the dashed aromatic lines which side is the ring's inside.
     """
+    if aromatic_rings is None:
+        aromatic_rings = rings
     sphere = _unit_sphere()
     cylinder = _unit_cylinder()
     groups = {}
@@ -300,11 +303,10 @@ def build_color_groups(atoms, bonds, cfg: StyleConfig, atom_keys=None,
             continue
         if any(i in members and j in members for members in hide_bond_rings):
             continue
-        pieces = bond_piecewise(cfg, atoms[i][1], atoms[j][1],
-                                colors[i], colors[j])
-        for seg_start, seg_end, rgb in pieces:
+        for seg_start, seg_end, radius, rgb in bond_cylinders(
+                cfg, atoms, bond, colors[i], colors[j], aromatic_rings):
             pos_t, nrm_t, length = _oriented_transform(
-                seg_start, seg_end, max(cfg.bond_radius, 0.01))
+                seg_start, seg_end, radius)
             if length < 1e-6:
                 continue
             group_for(rgb).add(
@@ -346,9 +348,10 @@ def _pad(data, alignment=4, fill=b"\x00"):
 
 
 def build_glb(atoms, bonds, cfg: StyleConfig, atom_keys=None,
-              rings=None, ring_keys=None) -> bytes:
+              rings=None, ring_keys=None, aromatic_rings=None) -> bytes:
     """Return a binary glTF (.glb) document for the molecule."""
-    groups = build_color_groups(atoms, bonds, cfg, atom_keys, rings, ring_keys)
+    groups = build_color_groups(atoms, bonds, cfg, atom_keys, rings, ring_keys,
+                                aromatic_rings)
 
     bin_blob = bytearray()
     accessors, buffer_views, meshes, materials, nodes = [], [], [], [], []
@@ -473,12 +476,14 @@ def _usda_cylinder(name, start, end, radius, rgb):
 
 
 def build_usda(atoms, bonds, cfg: StyleConfig, atom_keys=None,
-               rings=None, ring_keys=None) -> str:
+               rings=None, ring_keys=None, aromatic_rings=None) -> str:
     """Return an ASCII USD (.usda) document using native Sphere/Cylinder prims.
 
     Native prims carry no per-vertex data, so noise/bend/twist deformation
     cannot be baked here — use the .glb export (or Blender) for that.
     """
+    if aromatic_rings is None:
+        aromatic_rings = rings
     ring_hidden, hide_bond_rings = ring_hidden_geometry(
         cfg, rings or [], ring_keys)
     endpoints = hidden_atom_indices(atoms, cfg, atom_keys)
@@ -537,12 +542,10 @@ def build_usda(atoms, bonds, cfg: StyleConfig, atom_keys=None,
             continue
         if any(i in members and j in members for members in hide_bond_rings):
             continue
-        pieces = bond_piecewise(cfg, atoms[i][1], atoms[j][1],
-                                colors[i], colors[j])
-        for p, (seg_start, seg_end, rgb) in enumerate(pieces):
+        for p, (seg_start, seg_end, radius, rgb) in enumerate(bond_cylinders(
+                cfg, atoms, bond, colors[i], colors[j], aromatic_rings)):
             lines += _usda_cylinder("Bond_%03d_%d" % (bidx, p),
-                                    seg_start, seg_end,
-                                    max(cfg.bond_radius, 0.01), rgb)
+                                    seg_start, seg_end, radius, rgb)
 
     if rings and (ring_panels_enabled(cfg) or ring_outlines_enabled(cfg)):
         for ridx, rec in enumerate(_ring_records(atoms, rings, cfg, ring_keys)):
@@ -593,11 +596,16 @@ def export_mesh_file(mol, cfg: StyleConfig, path: str, selected_indices=None):
         originals = extract_rings(
             mol, selected_indices, cfg.ring_aromatic_only, keep_original=True)
         ring_keys = [ring_key(r) for r in originals]
+    aromatic_rings = None
+    if cfg.aromatic_bond_style == "dashed":
+        aromatic_rings = extract_rings(mol, selected_indices, True)
 
     lower = path.lower()
     if lower.endswith((".usda", ".usd")):
         with open(path, "w", encoding="utf-8") as f:
-            f.write(build_usda(atoms, bonds, cfg, atom_keys, rings, ring_keys))
+            f.write(build_usda(atoms, bonds, cfg, atom_keys, rings, ring_keys,
+                               aromatic_rings))
     else:
         with open(path, "wb") as f:
-            f.write(build_glb(atoms, bonds, cfg, atom_keys, rings, ring_keys))
+            f.write(build_glb(atoms, bonds, cfg, atom_keys, rings, ring_keys,
+                              aromatic_rings))
