@@ -273,10 +273,10 @@ class BlenderExportDialog(QDialog):
         row.addWidget(QLabel("Style:"))
         self.preset_combo = QComboBox()
         self.preset_combo.setToolTip(
-            "Bundled style presets. Applying one sets the values that belong "
-            "to it and keeps all others; tweak them afterwards under Advanced "
-            "Settings. Use Reset All Settings to Defaults first to get "
-            "the preset alone.")
+            "Bundled style presets. Applying one replaces all look settings; "
+            "tweak them afterwards under Advanced Settings. Labels, hidden "
+            "hydrogens, settings of single atoms, bonds and rings, and the "
+            "render and export settings are kept.")
         self._presets = sc.list_presets()
         self.preset_combo.addItems(list(self._presets))
         row.addWidget(self.preset_combo, 1)
@@ -291,7 +291,9 @@ class BlenderExportDialog(QDialog):
         self.preview_btn = QPushButton("Show in 3D View")
         self.preview_btn.setToolTip(
             "Switch the 3D view to the styled preview. While it is active, "
-            "any setting change updates the view immediately.")
+            "any setting change updates the view immediately. Not shown: the "
+            "ground plane, an HDRI image, melted metaballs and more than two "
+            "subdivision levels.")
         self.preview_btn.clicked.connect(self._activate_preview)
         row.addWidget(self.preview_btn)
 

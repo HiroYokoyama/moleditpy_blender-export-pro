@@ -364,3 +364,23 @@ def test_deleted_atom_does_not_move_hidden_atoms_in_the_exports():
                       coords=[(0, 0, 0), (1, 0, 0), (2, 0, 0)])
     script = bc.generate_script_from_mol(smaller, cfg)
     assert "'visible': False" not in script
+
+
+def test_preset_leaves_nothing_of_the_one_before():
+    presets = sc.list_presets()
+    for name, path in presets.items():
+        after, alone = StyleConfig(), StyleConfig()
+        assert sc.load_preset(after, presets["Disco Party"])
+        assert sc.load_preset(after, path)
+        assert sc.load_preset(alone, path)
+        assert after == alone, name
+
+
+def test_preset_keeps_what_is_not_the_look():
+    cfg = StyleConfig(render_samples=512, label_mode="symbol", hide_hydrogens=True,
+                      collection_name="Mine", atom_hidden={"1": True},
+                      material_preset="glass")
+    assert sc.load_preset(cfg, sc.list_presets()["Metaball Blob"])
+    assert (cfg.render_samples, cfg.label_mode, cfg.hide_hydrogens) == (512, "symbol", True)
+    assert (cfg.collection_name, cfg.atom_hidden) == ("Mine", {"1": True})
+    assert cfg.material_preset != "glass"

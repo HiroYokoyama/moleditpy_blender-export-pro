@@ -812,9 +812,11 @@ def test_editing_after_a_load_changes_only_that_setting(panel):
     assert ctx.save() == dict(data, bond_radius=0.4)
 
 
-def test_panel_follows_file_new_without_touching_the_style(panel):
+def test_panel_follows_file_new_without_touching_the_style(panel, monkeypatch):
+    from blender_export_pro import style_config
     from blender_export_pro.style_config import StyleConfig
 
+    monkeypatch.setattr(style_config, "load_settings", lambda: {})
     plugin, ctx, dlg = panel
     ctx.load(_project_b())
     ctx.reset()
@@ -825,6 +827,19 @@ def test_panel_follows_file_new_without_touching_the_style(panel):
     plugin.open_panel(ctx)
     assert plugin.get_style().to_dict() == StyleConfig().to_dict()
     assert ctx.save() is None                 # nothing to save in the project
+
+
+def test_file_new_uses_the_last_preset_like_a_start(panel, monkeypatch):
+    from blender_export_pro import style_config
+
+    plugin, ctx, dlg = panel
+    monkeypatch.setattr(style_config, "load_settings",
+                        lambda: {"last_preset": "Disco Party"})
+    ctx.load(_project_b())
+    ctx.reset()
+    assert plugin.get_style().to_dict() == style_config.load_config().to_dict()
+    assert plugin.get_style().turntable_frames > 0
+    assert ctx.save() is None
 
 
 def test_reopened_panel_lists_the_rings_of_the_current_molecule(panel):

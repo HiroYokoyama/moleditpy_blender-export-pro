@@ -50,6 +50,13 @@ INDEX_FIELDS = ("atom_overrides", "atom_color_overrides", "atom_hidden",
                 "bond_hidden", "ring_overrides")
 # Never part of a preset file: they mean one molecule or one computer.
 NOT_IN_PRESETS = INDEX_FIELDS + ("styled_molecule", "render_output_path")
+# How the script exports and renders, not the look: a preset changes these only
+# when it names them.
+KEPT_BY_PRESETS = NOT_IN_PRESETS + (
+    "hide_hydrogens", "label_mode", "label_size", "label_color", "label_offset",
+    "label_face_camera", "hdri_path", "render_engine", "render_samples",
+    "resolution_x", "resolution_y", "render_on_run", "image_format",
+    "blender_target", "clear_scene", "collection_name")
 
 
 @dataclass
@@ -300,14 +307,18 @@ def save_last_preset(name: str) -> None:
         logging.exception("BlenderExportPro: failed to write settings.json")
 
 
-def load_config() -> StyleConfig:
+def load_config(cfg: StyleConfig = None) -> StyleConfig:
     """Fresh defaults each launch, plus the last-applied preset (if any).
 
     The full style is deliberately NOT persisted globally: every launch
     starts clean, and only project files (.pmeprj save/load handlers)
-    restore a saved style. settings.json just names the last preset.
+    restore a saved style. settings.json just names the last preset. File >
+    New passes the live *cfg*, which is reset in the same way.
     """
-    cfg = StyleConfig()
+    if cfg is None:
+        cfg = StyleConfig()
+    else:
+        cfg.reset_defaults()
     name = load_settings().get("last_preset")
     if name:
         path = list_presets().get(str(name))
@@ -330,12 +341,18 @@ def list_presets() -> dict:
 
 
 def load_preset(cfg: StyleConfig, path: str) -> bool:
-    """Apply a preset JSON file onto *cfg*. Returns True on success."""
+    """Set the look of *cfg* to a preset JSON file. Returns True on success.
+
+    Look settings that the file does not name go back to their defaults, so
+    nothing of an earlier preset stays.
+    """
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict):
             data = {k: v for k, v in data.items() if k not in NOT_IN_PRESETS}
+            cfg.update_from_dict({k: v for k, v in StyleConfig().to_dict().items()
+                                  if k not in KEPT_BY_PRESETS})
         cfg.update_from_dict(data)
         return True
     except (OSError, json.JSONDecodeError):
