@@ -5,7 +5,7 @@
 [![GitHub tag](https://img.shields.io/github/v/tag/HiroYokoyama/moleditpy_blender-export-pro?label=version)](https://github.com/HiroYokoyama/moleditpy_blender-export-pro/tags)
 [![GitHub Downloads](https://img.shields.io/github/downloads/HiroYokoyama/moleditpy_blender-export-pro/total)](https://github.com/HiroYokoyama/moleditpy_blender-export-pro/releases)
 
-A [MoleditPy](https://github.com/HiroYokoyama/python_molecular_editor) V4 plugin
+A [MoleditPy](https://github.com/HiroYokoyama/python_molecular_editor) 5.x plugin
 for stylized / artistically deformed Blender export.
 
 Turn a molecule into a cartoonish, low-poly, glass, claymation or custom-styled
@@ -17,8 +17,9 @@ the machine running MoleditPy.
 
 - **Live preview drawing style** — registers `Blender Export Pro (Preview)` in
   the 3D style list so you can iterate on the look inside MoleditPy (PyVista).
-- **Tabbed config panel** (`Extensions > Blender Export Pro…`): Presets, Atoms,
-  Bonds, Deformation, Material, Scene, Export.
+- **Tabbed config panel** (`Extensions > Blender Export Pro…`): Presets, and Advanced
+  Settings tabs for Atoms, Bonds, Rings, Deformation, Material, Labels, Scene,
+  Export Options and Preset Files.
 - **36 bundled presets**: Classic Ball-and-Stick (split bond colors),
   Space-Filling CPK, Cute Cartoon, Toon Comic, Low-Poly Toy, Paper Origami,
   Glass Sculpture, Ice Crystal, Claymation, Gummy Candy, Jelly Wobble,
@@ -117,7 +118,7 @@ The panel opens with a **Quick Start** section — the whole workflow is three
 clicks:
 
 1. Load or build a molecule with 3D coordinates, then open
-   `Visuals > Blender Export Pro…`.
+   `Extensions > Blender Export Pro…`.
 2. Pick a style preset and click **Apply**.
 3. Click **Show in 3D View** — the 3D view switches to the styled preview.
    While it is active, every setting change updates the view live.
