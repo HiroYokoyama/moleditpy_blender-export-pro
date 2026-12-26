@@ -1,6 +1,6 @@
 # CLAUDE.md — moleditpy_blender-export-pro
 
-Development guide for **Blender Export Pro**, a MoleditPy V4 plugin for
+Development guide for **Blender Export Pro**, a MoleditPy 5 plugin for
 stylized/deformed Blender export (bpy script generation, live PyVista
 preview, glTF/USD fallback).
 
@@ -21,6 +21,7 @@ blender_export_pro/       # The plugin package (copy into ~/.moleditpy/plugins/)
 ├── preview_style.py      # In-app PyVista preview (register_3d_style callback)
 ├── mesh_export.py        # Blender-free .glb / .usda writers (pure stdlib)
 ├── dialog.py             # PySide6 tabbed panel (Quick Start + Advanced tabs)
+├── wheel_guard.py        # Keeps the mouse wheel from changing values while scrolling
 ├── presets/              # Bundled JSON style presets (26+)
 └── settings.json         # Runtime user settings — gitignored, never commit
 tests/                    # Headless pytest suite (no GUI/chem deps needed)
